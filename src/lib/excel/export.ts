@@ -104,7 +104,7 @@ export async function exportAll(m: Model): Promise<ArrayBuffer> {
     [{ name: 'Code' }, { name: 'Account', width: 22 }, { name: 'Kind' }, { name: 'Currency' }, { name: 'Opening balance', money: true }, { name: 'Opening date', date: true }, { name: 'Balance today', money: true }, { name: 'Bank balance', money: true }, { name: 'Bank date', date: true }, { name: 'Difference', money: true }, { name: 'Purpose', width: 28 }, { name: 'Archived' }],
     m.accounts.map((a) => {
       const onBankDate = a.statementBalance != null ? accountBalance(m, a.id, a.statementDate ?? today()) : null;
-      return [a.code, a.name, a.type, a.currency, v(a.openingBalance), d(a.openingDate), v(accountBalance(m, a.id)), v(a.statementBalance), d(a.statementDate), onBankDate != null ? v(a.statementBalance! - onBankDate) : null, a.purpose ?? '', a.archived ? 'Yes' : 'No'];
+      return [a.code, a.name, a.type, a.currency, v(a.openingBalance), d(a.openingDate), v(accountBalance(m, a.id, today())), v(a.statementBalance), d(a.statementDate), onBankDate != null ? v(a.statementBalance! - onBankDate) : null, a.purpose ?? '', a.archived ? 'Yes' : 'No'];
     })
   );
 

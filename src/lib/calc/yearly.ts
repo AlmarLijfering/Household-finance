@@ -105,3 +105,28 @@ export function yearlyCandidates(m: Model, item: YearlyItem, fundAccountId: stri
       return score(a) - score(b);
     });
 }
+
+/** Sub category of a yearly item: the budget section of its category ('' when it has none yet). */
+export function yearlySub(m: Model, it: Pick<YearlyItem, 'categoryId'>): string {
+  const sec = it.categoryId ? m.categoryById.get(it.categoryId)?.section : undefined;
+  return sec && sec !== 'Yearly expenses' ? sec : '';
+}
+
+/**
+ * The rows of the yearly page as shown: by due date, or by category with the due date inside it,
+ * optionally only those still open (not marked paid, overdue included).
+ * With sub categories in use, "by category" groups by sub category; without them it orders by
+ * the item's category name. A group's `sub` is null when no group headers are shown.
+ */
+export function yearlyView(m: Model, rows: YearlyRow[], opts: { sort: 'date' | 'category'; openOnly: boolean }): Array<{ sub: string | null; rows: YearlyRow[] }> {
+  const byDate = (a: YearlyRow, b: YearlyRow) => a.item.dueDate.localeCompare(b.item.dueDate) || a.item.name.localeCompare(b.item.name);
+  const shown = rows.filter((r) => !opts.openOnly || !r.paid);
+  if (opts.sort === 'date') return [{ sub: null, rows: [...shown].sort(byDate) }];
+  const subsUsed = rows.some((r) => yearlySub(m, r.item));
+  if (!subsUsed) {
+    const name = (r: YearlyRow) => (r.item.categoryId ? m.categoryById.get(r.item.categoryId)?.name ?? r.item.name : r.item.name).toLowerCase();
+    return [{ sub: null, rows: [...shown].sort((a, b) => name(a).localeCompare(name(b)) || byDate(a, b)) }];
+  }
+  const subs = Array.from(new Set(shown.map((r) => yearlySub(m, r.item)))).sort((a, b) => (a === '' ? 1 : b === '' ? -1 : a.localeCompare(b)));
+  return subs.map((sub) => ({ sub, rows: shown.filter((r) => yearlySub(m, r.item) === sub).sort(byDate) }));
+}

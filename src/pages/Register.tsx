@@ -38,7 +38,11 @@ export default function Register() {
   const acc = m.accountById.get(id ?? '');
   if (!acc) return <p>Account not found. <Link to="/accounts">Back to accounts</Link></p>;
 
-  const balance = accountBalance(m, acc.id);
+  // what the account holds today; bookings dated later (planned payments) are shown apart
+  const now = today();
+  const balance = accountBalance(m, acc.id, now);
+  const later = all.filter((t) => t.date > now);
+  const afterLater = balance + sum(later.map((t) => t.amount));
   const diff = bankDifference(m, acc);
   const since = bookedSinceBank(m, acc);
   const outOfDate = diff === 0 && !!since;
@@ -74,6 +78,15 @@ export default function Register() {
           <div className="k-label">Balance in the app</div>
           <div className="k-val">
             <Money v={balance} cur={acc.currency} />
+          </div>
+          <div className="small muted">
+            {later.length ? (
+              <>
+                today · <Money v={afterLater} cur={acc.currency} /> after {later.length} booking{later.length === 1 ? '' : 's'} dated later
+              </>
+            ) : (
+              `today, ${fmtDate(now, true)}`
+            )}
           </div>
         </div>
         <div>
@@ -162,7 +175,7 @@ export function BankBalanceForm({ account, onClose }: { account: Account; onClos
   const m = useModel();
   const toast = useToast();
   const [date, setDate] = useState(today());
-  const [bal, setBal] = useState(account.statementBalance ?? accountBalance(m, account.id));
+  const [bal, setBal] = useState(account.statementBalance ?? accountBalance(m, account.id, today()));
   const appOnDate = accountBalance(m, account.id, date);
   return (
     <Modal

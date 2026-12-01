@@ -33,7 +33,7 @@ export default function Dashboard() {
   const hist = useMemo(() => balanceHistory(m, { from, to: month }), [m, from, month]);
   const spend = useMemo(() => spendingByCategory(m, { from: month, to: month, accountIds }), [m, month, accountFilter]);
   const next = useMemo(() => upcoming(m, today(), addDays(today(), 21)).slice(0, 8), [m]);
-  const bal = balancesByAccount(m);
+  const bal = balancesByAccount(m, today());
   const reserves = m.accounts.filter((a) => isReserve(a) && !a.archived);
   const thisMonth = flow[flow.length - 1];
   const budgetLeft = sum(mb.lines.filter((l) => l.kind === 'expense').map((l) => l.remaining));

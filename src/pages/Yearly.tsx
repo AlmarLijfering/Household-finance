@@ -4,7 +4,8 @@ import { useState } from 'react';
 import { openArchiveView } from '../lib/archive';
 import { useModel } from '../lib/useModel';
 import { useMemo } from 'react';
-import { yearlyPlan, yearlyCandidates } from '../lib/calc/yearly';
+import { yearlyPlan, yearlyCandidates, yearlySub, yearlyView } from '../lib/calc/yearly';
+import { ListTools, useViewPref, type SortBy } from '../components/ListTools';
 import { put, del, commit } from '../lib/db';
 import { AmountInput, Field, Icon, Modal, Money, useToast } from '../components/ui';
 import { CategorySelect } from '../components/TxEditor';
@@ -16,10 +17,7 @@ import { useTxEditor } from '../App';
 
 /** Sub category of a yearly item: the budget section of its category ('' when not split yet). */
 const GENERIC = 'Yearly expenses';
-function subOf(m: Model, it: YearlyItem): string {
-  const sec = it.categoryId ? m.categoryById.get(it.categoryId)?.section : undefined;
-  return sec && sec !== GENERIC ? sec : '';
-}
+const subOf = (m: Model, it: YearlyItem): string => yearlySub(m, it);
 function subCategories(m: Model): string[] {
   const ye = m.groups.find((g) => g.code === 'YE');
   return Array.from(new Set(m.categories.filter((c) => c.groupId === ye?.id && c.section && c.section !== GENERIC).map((c) => c.section!))).sort();
@@ -56,12 +54,12 @@ export default function Yearly() {
   const withoutCat = p.rows.flatMap((r) => r.items).filter((x) => !x.categoryId).map((item) => ({ item }));
   // an earlier import could bring in the workbook's total row as an item
   const totalRow = p.rows.find((r) => /^(grand\s+)?totals?$/i.test(r.item.name.trim()) && r.estimated === p.rows.filter((x) => x !== r).reduce((a, x) => a + x.estimated, 0));
-  // items under their sub category (like the sections of Planned costs in the budget)
-  const subsUsed = Array.from(new Set(p.rows.map((r) => subOf(m, r.item))));
-  const showSubs = subsUsed.some(Boolean);
-  const groupedRows: Array<[string, typeof p.rows]> = subsUsed
-    .sort((a, b) => (a === '' ? 1 : b === '' ? -1 : a.localeCompare(b)))
-    .map((sub) => [sub, p.rows.filter((r) => subOf(m, r.item) === sub)]);
+  // by due date, or by category (sub category, like the sections of Planned costs in the budget) and by date inside it
+  const [sort, setSort] = useViewPref<SortBy>('yearly.sort', 'category');
+  const [openOnly, setOpenOnly] = useViewPref<boolean>('yearly.openOnly', false);
+  const groupedRows = yearlyView(m, p.rows, { sort, openOnly });
+  const shownCount = groupedRows.reduce((a, g) => a + g.rows.length, 0);
+  const openRows = p.rows.filter((r) => !r.paid);
   async function giveCategories() {
     const taken: Category[] = [];
     const changes: Change[] = [];
@@ -140,7 +138,10 @@ export default function Yearly() {
       </div>
 
       {p.rows.length ? (
-        <div className="panel flush section" style={{ marginTop: 'var(--s5)' }}>
+        <ListTools sort={sort} onSort={setSort} openOnly={openOnly} onOpenOnly={setOpenOnly} openCount={openRows.length} overdueCount={openRows.filter((r) => r.status === 'overdue').length} shown={shownCount} total={p.rows.length} noun="item" />
+      ) : null}
+      {p.rows.length ? (
+        <div className="panel flush section" style={{ marginTop: 'var(--s3)' }}>
           <div className="table-wrap">
             <table className="t">
               <thead>
@@ -155,8 +156,16 @@ export default function Yearly() {
                 </tr>
               </thead>
               <tbody>
-                {groupedRows.map(([sub, rows]) => [
-                  showSubs ? (
+                {!shownCount ? (
+                  <tr>
+                    <td colSpan={7} className="muted" style={{ padding: '18px 16px' }}>
+                      Nothing open in {year}: every item is marked paid.{' '}
+                      <button type="button" className="link-btn" onClick={() => setOpenOnly(false)}>Show all items</button>
+                    </td>
+                  </tr>
+                ) : null}
+                {groupedRows.map(({ sub, rows }) => [
+                  sub != null && rows.length ? (
                     <tr key={`h-${sub}`} className="ysub">
                       <td colSpan={2}>
                         <b>{sub || 'Not in a sub category'}</b> <span className="muted small">· {rows.length} item{rows.length === 1 ? '' : 's'}</span>
@@ -184,6 +193,7 @@ export default function Yearly() {
                       ) : null}
                       <div className="small muted">
                         
+                        {sort === 'date' && subOf(m, r.item) ? `${subOf(m, r.item)} · ` : ''}
                         {r.item.categoryId ? `${m.categoryById.get(r.item.categoryId)?.code} · ` : 'No category · '}
                         {r.source === 'transactions' ? `${r.linked.length} linked transaction${r.linked.length === 1 ? '' : 's'}` : r.source === 'entered' ? 'amount entered by hand — link its transactions' : 'nothing linked yet'}
                       </div>

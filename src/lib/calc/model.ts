@@ -231,6 +231,13 @@ export function isInternal(m: Model, l: Line): boolean {
   return false;
 }
 
+/** The other account of a transfer: the one chosen, or (when none is, or it is the From account) the first other open account. */
+export function otherAccount(m: Model, from: ID, chosen: ID | null | undefined, keep?: ID): ID {
+  const a = chosen ? m.accountById.get(chosen) : undefined;
+  if (a && a.id !== from && (!a.archived || a.id === keep)) return a.id;
+  return m.accounts.find((x) => !x.archived && x.id !== from)?.id ?? '';
+}
+
 // ---------- balances ----------
 export function accountBalance(m: Model, accountId: ID, asOf?: ISODate): number {
   const a = m.accountById.get(accountId);

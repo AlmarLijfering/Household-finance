@@ -5,9 +5,11 @@ import { useTxEditor } from '../App';
 import { put, del } from '../lib/db';
 import { AmountInput, Field, Icon, Modal, Money, Seg, useToast } from '../components/ui';
 import { AccountSelect, CategorySelect } from '../components/TxEditor';
-import { addDays, addMonths, fmtDate, today, uid, sum, MONTHS, cx } from '../lib/util';
+import { addDays, addMonths, fmtDate, today, uid, sum, MONTHS, cx, daysBetween } from '../lib/util';
+import { currentBudgetMonth, periodEnd } from '../lib/calc/period';
+import { ListTools, useViewPref, type SortBy } from '../components/ListTools';
 import type { Frequency, Recurring, RecurringKind } from '../lib/types';
-import type { Model } from '../lib/calc/model';
+import { otherAccount, type Model } from '../lib/calc/model';
 
 const KIND_LABEL: Record<RecurringKind, string> = { bill: 'Bills', subscription: 'Subscriptions', income: 'Income', transfer: 'Transfers & savings' };
 export const FREQ: Record<Frequency, string> = { weekly: 'week', monthly: 'month', quarterly: 'quarter', yearly: 'year' };
@@ -34,6 +36,24 @@ export default function RecurringPage() {
     return map;
   }, [m]);
 
+  // sorting and the open & overdue filter of the list (remembered on this device)
+  const [sort, setSort] = useViewPref<SortBy>('recurring.sort', 'date');
+  const [openOnly, setOpenOnly] = useViewPref<boolean>('recurring.openOnly', false);
+  const now = today();
+  // open: still to pay (or receive) in the current budget month, overdue ones included
+  const openUntil = periodEnd(m, currentBudgetMonth(m));
+  const isOpen = (r: Recurring) => r.nextDate <= openUntil;
+  const openList = active.filter(isOpen);
+  const catName = (r: Recurring) => (r.categoryId ? m.categoryById.get(r.categoryId)?.name ?? 'Unknown category' : '');
+  const byDate = (a: Recurring, b: Recurring) => a.nextDate.localeCompare(b.nextDate) || a.name.localeCompare(b.name);
+  /** One kind's items as shown: by next date, or by category with the next date inside it. */
+  const arrange = (list: Recurring[]): Array<{ head: string | null; items: Recurring[] }> => {
+    const shown = list.filter((r) => !openOnly || isOpen(r));
+    if (sort === 'date') return shown.length ? [{ head: null, items: [...shown].sort(byDate) }] : [];
+    const names = Array.from(new Set(shown.map(catName))).sort((a, b) => (a === '' ? 1 : b === '' ? -1 : a.localeCompare(b)));
+    return names.map((n) => ({ head: n || 'No category', items: shown.filter((r) => catName(r) === n).sort(byDate) }));
+  };
+
   const openTx = useTxEditor();
   // Opens an editable draft; the transaction is only created when it is saved.
   const pay = (r: Recurring) => openTx(draftFor(r, today()));
@@ -46,14 +66,18 @@ export default function RecurringPage() {
   const row = (r: Recurring, isActive: boolean) => {
     const last = lastOf.get(r.id);
     const ended = r.endDate && r.endDate < today();
+    const late = isActive ? daysBetween(r.nextDate, now) : -1;
     return (
       <div className={cx('list-row click', !isActive && 'inactive-row')} key={r.id} onClick={() => setDetail(r.id)}>
         <div className="grow">
           <div className="title">
             {r.name} {!isActive ? <span className="badge">{ended ? `Ended ${fmtDate(r.endDate!, true)}` : 'Paused'}</span> : null}
+            {late >= 0 ? ' ' : null}
+            {late > 0 ? <span className="badge bad">{late} day{late === 1 ? '' : 's'} late</span> : late === 0 ? <span className="badge warn">Due today</span> : null}
           </div>
           <div className="meta">
-            {KIND_LABEL[r.kind].replace(/s$/, '')} · every {r.interval > 1 ? `${r.interval} ` : ''}
+            {KIND_LABEL[r.kind].replace(/s$/, '')}
+            {sort === 'date' && catName(r) ? ` · ${catName(r)}` : ''} · every {r.interval > 1 ? `${r.interval} ` : ''}
             {FREQ[r.frequency]}
             {r.interval > 1 ? 's' : ''} · {m.accountById.get(r.accountId)?.name}
             {r.toAccountId ? ` → ${m.accountById.get(r.toAccountId)?.name}` : ''}
@@ -133,9 +157,29 @@ export default function RecurringPage() {
         </div>
       ) : (
         <>
+          {all.length ? (
+            <ListTools
+              sort={sort}
+              onSort={setSort}
+              openOnly={openOnly}
+              onOpenOnly={setOpenOnly}
+              openCount={openList.length}
+              overdueCount={openList.filter((r) => r.nextDate < now).length}
+              shown={openOnly ? openList.length : all.length}
+              total={all.length}
+              noun="item"
+            />
+          ) : null}
+          {openOnly && all.length && !openList.length ? (
+            <div className="notice info section" style={{ marginTop: 'var(--s4)' }}>
+              Nothing open until {fmtDate(openUntil, true)}, the end of this budget month.{' '}
+              <button type="button" className="link-btn" onClick={() => setOpenOnly(false)}>Show all items</button>
+            </div>
+          ) : null}
           {(['income', 'bill', 'subscription', 'transfer'] as RecurringKind[]).map((k) => {
             const list = active.filter((r) => r.kind === k);
-            if (!list.length) return null;
+            const groups = arrange(list);
+            if (!groups.length) return null;
             return (
               <div className="section" key={k} style={{ marginTop: 'var(--s5)' }}>
                 <div className="section-head">
@@ -144,11 +188,20 @@ export default function RecurringPage() {
                     <Money v={sum(list.map(monthlyEquivalent))} /> per month
                   </span>
                 </div>
-                <div className="list">{list.map((r) => row(r, true))}</div>
+                <div className="list">
+                  {groups.map((g) => [
+                    g.head != null ? (
+                      <div className="list-group-head" key={`h-${g.head}`}>
+                        {g.head} <span className="muted">· {g.items.length}</span>
+                      </div>
+                    ) : null,
+                    ...g.items.map((r) => row(r, true))
+                  ])}
+                </div>
               </div>
             );
           })}
-          {inactive.length ? (
+          {inactive.length && !openOnly ? (
             <div className="section" style={{ marginTop: 'var(--s6)' }}>
               <div className="section-head">
                 <h2>Inactive</h2>
@@ -283,6 +336,9 @@ export function RecurringForm({ m, initial, onClose, scenarioId, defaults }: { m
     }
   );
   const set = (p: Partial<Recurring>) => setR({ ...r, ...p });
+  // a transfer always has a To account that differs from the From account (picking the To account as From swaps them)
+  const toId = r.kind === 'transfer' ? otherAccount(m, r.accountId, r.toAccountId, initial?.toAccountId) : r.toAccountId;
+  const pickFrom = (accountId: string) => set(r.kind === 'transfer' && accountId === toId ? { accountId, toAccountId: r.accountId } : { accountId });
   const preview = occurrences({ ...r, active: true }, today(), addMonths(today(), 12)).slice(0, 4);
   return (
     <Modal
@@ -297,7 +353,7 @@ export function RecurringForm({ m, initial, onClose, scenarioId, defaults }: { m
           ) : null}
           <span className="spacer" />
           <button className="btn" onClick={onClose}>Cancel</button>
-          <button className="btn primary" disabled={!r.name || !r.amount || (r.kind === 'transfer' && !r.toAccountId)} onClick={async () => { await put('recurring', r, initial ? 'Edit recurring' : 'Add recurring'); onClose(); }}>
+          <button className="btn primary" disabled={!r.name || !r.amount || (r.kind === 'transfer' && (!toId || toId === r.accountId))} onClick={async () => { await put('recurring', r.kind === 'transfer' ? { ...r, toAccountId: toId } : r, initial ? 'Edit recurring' : 'Add recurring'); onClose(); }}>
             Save
           </button>
         </>
@@ -324,11 +380,11 @@ export function RecurringForm({ m, initial, onClose, scenarioId, defaults }: { m
             </div>
           </Field>
           <Field label={r.kind === 'transfer' ? 'From account' : 'Account'}>
-            <AccountSelect m={m} value={r.accountId} onChange={(accountId) => set({ accountId })} />
+            <AccountSelect m={m} value={r.accountId} onChange={pickFrom} />
           </Field>
           {r.kind === 'transfer' ? (
             <Field label="To account">
-              <AccountSelect m={m} value={r.toAccountId ?? ''} onChange={(toAccountId) => set({ toAccountId })} exclude={r.accountId} />
+              <AccountSelect m={m} value={toId ?? ''} onChange={(toAccountId) => set({ toAccountId })} exclude={r.accountId} />
             </Field>
           ) : (
             <Field label="Next date">

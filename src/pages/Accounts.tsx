@@ -96,7 +96,11 @@ export default function Accounts() {
   const [edit, setEdit] = useState<Account | 'new' | null>(null);
   const [showArchived, setShowArchived] = useState(false);
   const [bankFor, setBankFor] = useState<Account | null>(null);
-  const bal = balancesByAccount(m);
+  // balances today: bookings dated later (planned payments) are not in the bank yet
+  const now = today();
+  const bal = balancesByAccount(m, now);
+  const later = new Map<string, number>();
+  for (const t of m.transactions) if (t.date > now) later.set(t.accountId, (later.get(t.accountId) ?? 0) + 1);
   const base = (a: Account) => toBase(m, bal.get(a.id) ?? 0, a.currency, today());
   const groups: Array<[string, (a: Account) => boolean]> = [
     ['Everyday', isSpendable],
@@ -144,6 +148,7 @@ export default function Accounts() {
                       <div className="meta">
                         {a.code} · {a.type === 'current' ? 'Current account' : a.type === 'cash' ? 'Cash' : a.type === 'reserve' ? a.purpose || 'Reserve fund' : 'Savings'}
                         {a.statementDate ? ` · bank balance of ${a.statementDate.slice(8, 10)}.${a.statementDate.slice(5, 7)}` : ''}
+                        {later.get(a.id) ? ` · ${later.get(a.id)} booking${later.get(a.id) === 1 ? '' : 's'} dated later, not in this balance` : ''}
                       </div>
                     </div>
                     {stmtDiff != null && stmtDiff !== 0 ? <span className="badge warn" title="The bank balance you entered differs from the app">Bank differs by <Money v={-stmtDiff} sign /></span> : since ? <span className="badge warn" title={`${since.n} booking${since.n === 1 ? '' : 's'} after the bank balance you entered: enter today's bank balance to check`}>Check bank balance</span> : stmtDiff === 0 ? <span className="badge good desk-only">Matches bank</span> : null}

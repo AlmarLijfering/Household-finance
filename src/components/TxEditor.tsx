@@ -4,7 +4,7 @@ import type { Split, Transaction, ID } from '../lib/types';
 import { useModel } from '../lib/useModel';
 import { nowIso, today, uid, fmtMoney, sum, addDays, fmtDate, daysBetween } from '../lib/util';
 import { AmountInput, Field, Icon, Modal, Seg, useToast, Money } from './ui';
-import { categoryAllowed, categoryActiveOn, moveTarget, type Model } from '../lib/calc/model';
+import { categoryAllowed, categoryActiveOn, moveTarget, otherAccount, type Model } from '../lib/calc/model';
 import { CategoryForm } from './CategoryForm';
 import { nextOccurrence, draftFor, isRecurringActive, signedAmount } from '../lib/calc/recurring';
 import { BudgetDatePicker } from './BudgetDatePicker';
@@ -87,16 +87,26 @@ export function AccountSelect({ value, onChange, m, exclude, ariaLabel }: { valu
     ['Everyday', (t) => t === 'current' || t === 'cash'],
     ['Reserves & savings', (t) => t === 'reserve' || t === 'savings']
   ];
+  const listed = (a: Model['accounts'][number]) => (!a.archived || a.id === value) && a.id !== exclude;
+  // Never show an account the form doesn't actually hold: a browser shows the first option when the
+  // value isn't in the list, which looks chosen while the form still has nothing (or the excluded one).
+  const known = !!value && m.accounts.some((a) => a.id === value && listed(a));
   return (
-    <select className="input" aria-label={ariaLabel} value={value} onChange={(e) => onChange(e.target.value)}>
+    <select className="input" aria-label={ariaLabel} value={known ? value : ''} onChange={(e) => e.target.value && onChange(e.target.value)}>
+      {!known ? (
+        <option value="" disabled>
+          Choose an account…
+        </option>
+      ) : null}
       {groups.map(([label, f]) => (
         <optgroup key={label} label={label}>
           {m.accounts
-            .filter((a) => !a.archived && f(a.type) && a.id !== exclude)
+            .filter((a) => listed(a) && f(a.type))
             .map((a) => (
               <option key={a.id} value={a.id}>
                 {a.name}
                 {a.currency !== m.settings.baseCurrency ? ` (${a.currency})` : ''}
+                {a.archived ? ' (archived)' : ''}
               </option>
             ))}
         </optgroup>
@@ -178,6 +188,13 @@ export function TxEditor({ draft, onClose, onReplace }: { draft: TxDraft; onClos
     return map;
   }, [m.transactions]);
 
+  // the To account actually used: never the From account (picking the To account as From swaps them)
+  const toId = otherAccount(m, accountId, toAccountId, inSide?.accountId);
+  function pickFrom(v: ID) {
+    if (v === toId) setToAccountId(accountId);
+    setAccountId(v);
+  }
+
   const splitTotal = sum(splits.map((s) => s.amount));
   const splitLeft = amount - splitTotal;
   const acc = m.accountById.get(accountId);
@@ -190,7 +207,7 @@ export function TxEditor({ draft, onClose, onReplace }: { draft: TxDraft; onClos
   const endedCats = (splits.length ? splits.map((s) => s.categoryId) : [categoryId])
     .map((id) => (id ? m.categoryById.get(id) : undefined))
     .filter((c) => c && !categoryActiveOn(c, date)) as Array<{ name: string; activeUntil?: string }>;
-  const valid = !endedCats.length && !tooEarly && !inClosed && amount > 0 && accountId && (kind !== 'transfer' || (toAccountId && toAccountId !== accountId)) && (!splits.length || splitLeft === 0);
+  const valid = !endedCats.length && !tooEarly && !inClosed && amount > 0 && accountId && (kind !== 'transfer' || (toId && toId !== accountId)) && (!splits.length || splitLeft === 0);
 
   function pickCategory(id: ID | null) {
     setCategoryId(id);
@@ -215,10 +232,10 @@ export function TxEditor({ draft, onClose, onReplace }: { draft: TxDraft; onClos
     if (kind === 'transfer') {
       const transferId = existing?.transferId ?? uid();
       const base = { date, payee: payee || undefined, memo: memo || undefined, status, transferId, createdAt: existing?.createdAt ?? at, updatedAt: at } as const;
-      const out: Transaction = { ...(outSide ?? ({} as Transaction)), ...base, id: outSide?.id ?? existing?.id ?? uid(), accountId, amount: -amount, categoryId, splits: undefined, transferAccountId: toAccountId };
-      const toAcc = m.accountById.get(toAccountId);
+      const out: Transaction = { ...(outSide ?? ({} as Transaction)), ...base, id: outSide?.id ?? existing?.id ?? uid(), accountId, amount: -amount, categoryId, splits: undefined, transferAccountId: toId };
+      const toAcc = m.accountById.get(toId);
       const inAmount = toAcc && acc && toAcc.currency !== acc.currency ? Math.round((amount * rateOf(m, acc.currency, date)) / rateOf(m, toAcc.currency, date)) : amount;
-      const inn: Transaction = { ...(inSide ?? ({} as Transaction)), ...base, id: inSide?.id ?? uid(), accountId: toAccountId, amount: inAmount, categoryId: null, splits: undefined, transferAccountId: accountId };
+      const inn: Transaction = { ...(inSide ?? ({} as Transaction)), ...base, id: inSide?.id ?? uid(), accountId: toId, amount: inAmount, categoryId: null, splits: undefined, transferAccountId: accountId };
       // an ordinary transaction turned into a transfer keeps its id on the outgoing side
       changes.push({ table: 'transactions', put: out }, { table: 'transactions', put: inn });
     } else {
@@ -316,11 +333,11 @@ export function TxEditor({ draft, onClose, onReplace }: { draft: TxDraft; onClos
         {reconciled ? <div className="notice info">This transaction is part of a completed reconciliation. Amount and account are locked; you can still change the description and category.</div> : null}
         <div className="form-grid">
           <Field label={kind === 'transfer' ? 'From account' : 'Account'}>
-            <AccountSelect m={m} value={accountId} onChange={setAccountId} />
+            <AccountSelect m={m} value={accountId} onChange={pickFrom} />
           </Field>
           {kind === 'transfer' ? (
             <Field label="To account">
-              <AccountSelect m={m} value={toAccountId} onChange={setToAccountId} exclude={accountId} />
+              <AccountSelect m={m} value={toId} onChange={setToAccountId} exclude={accountId} />
             </Field>
           ) : (
             <Field label="Date">
@@ -441,7 +458,7 @@ export function TxEditor({ draft, onClose, onReplace }: { draft: TxDraft; onClos
             {monthLabel(effMonth)} is not open for booking yet. You can book up to {monthLabel(maxMonth)}; plan later months in the budget or the forecast instead.
           </div>
         ) : null}
-        {kind === 'transfer' && acc && m.accountById.get(toAccountId)?.currency !== acc.currency ? (
+        {kind === 'transfer' && acc && m.accountById.get(toId)?.currency !== acc.currency ? (
           <div className="notice info small">
             Different currencies: the receiving side is converted at the rate for {date}. <Money v={amount} cur={acc.currency} />
           </div>

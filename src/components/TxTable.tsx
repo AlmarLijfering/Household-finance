@@ -2,7 +2,7 @@ import { useState } from 'react';
 import type { Transaction } from '../lib/types';
 import type { Model } from '../lib/calc/model';
 import { categoryLabel } from '../lib/calc/model';
-import { cx, fmtDay, MONTHS, monthLabel, sum } from '../lib/util';
+import { cx, fmtDay, MONTHS, monthLabel, sum, today } from '../lib/util';
 import { CatChip } from './Group';
 import { Icon } from './ui';
 import { txMonth, txWeek } from '../lib/calc/period';
@@ -49,6 +49,7 @@ export function TxTable({ m, txs, running, showAccount, pageSize = 150, bulk = t
   const [editing, setEditing] = useState(false);
   const hints = useMemo(() => earmarkHints(m), [m]);
   const rows = txs.slice(0, limit);
+  const now = today();
   // one heading per day instead of repeating the date on every row
   const perDay = useMemo(() => {
     const map = new Map<string, { n: number; net: number }>();
@@ -132,6 +133,7 @@ export function TxTable({ m, txs, running, showAccount, pageSize = 150, bulk = t
                       <span className="day-meta">
                         {MONTHS[Number(txMonth(m, { date: t.date }).slice(5, 7)) - 1]} budget · week {txWeek(m, { date: t.date })}
                       </span>
+                      {t.date > now ? <span className="badge info day-later" title="Dated after today: not in today’s balance yet">Later than today</span> : null}
                       <span className="day-sum">
                         {day?.n} transaction{day?.n === 1 ? '' : 's'} · net <Money v={day?.net ?? 0} sign />
                       </span>
