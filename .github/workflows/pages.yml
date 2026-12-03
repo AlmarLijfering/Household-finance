@@ -24,7 +24,8 @@ jobs:
       - run: npm test
       - run: npm run build
         env:
-          BASE_PATH: /${{ github.event.repository.name }}/
+          # the site runs at the root of its own domain (budget.lijfering.eu)
+          BASE_PATH: /
           VITE_MSAL_CLIENT_ID: ${{ vars.MSAL_CLIENT_ID }}
       - uses: actions/upload-pages-artifact@v3
         with:

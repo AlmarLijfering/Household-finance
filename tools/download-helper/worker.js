@@ -9,7 +9,7 @@
 //
 // Setup: SETUP.md, section "Download helper".
 
-const ALLOWED_ORIGIN = 'https://almarlijfering.github.io';
+const ALLOWED_ORIGIN = 'https://budget.lijfering.eu';
 const ALLOWED_HOSTS = /(^|\.)(microsoftpersonalcontent\.com|1drv\.com|sharepoint\.com|onedrive\.live\.com|files\.1drv\.com)$/i;
 
 export default {
