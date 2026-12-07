@@ -377,6 +377,7 @@ function GroupCard({ code, name, kind, sections, m, update, isFuture, month, wee
   const t = tot(all);
   const pct = t.estimate > 0 ? Math.min(100, Math.round((t.actual / t.estimate) * 100)) : t.actual > 0 ? 100 : 0;
   const over = !income && t.actual > t.estimate;
+  const surplus = income && t.actual > t.estimate;
   const closed = all.filter((r) => r.line.closed).length;
   const showSections = secs.length > 1 || (secs[0] && secs[0].name !== name && secs[0].name.toLowerCase() !== name.toLowerCase().replace(/ costs?$/, ''));
   if (!all.length) return null;
@@ -408,7 +409,7 @@ function GroupCard({ code, name, kind, sections, m, update, isFuture, month, wee
           </span>
         </span>
       </button>
-      <div className={cx('bgroup-bar', over && 'over')} role="img" aria-label={`${pct}% of the estimate ${income ? 'received' : 'spent'}`}>
+      <div className={cx('bgroup-bar', over && 'over', surplus && 'surplus')} role="img" aria-label={`${pct}% of the estimate ${income ? 'received' : 'spent'}`}>
         <div style={{ width: `${pct}%` }} />
       </div>
       {open ? (
@@ -475,8 +476,9 @@ function SectionRows({ showHead, name, totals, lines, m, update, isFuture, month
         const labelHasName = !!c && !!r.line.label && r.line.label.toLowerCase().includes(c.name.toLowerCase());
         const meta = [r.line.label && r.line.label !== c?.name && !labelHasName ? c?.name : '', wr ? (r.line.week! > weeks ? `no week ${r.line.week} this month` : `${fmtDate(wr.start)} – ${fmtDate(wr.end)}`) : ''].filter(Boolean).join(' · ');
         const isOver = r.over > 0 && !income;
+        const isSurplus = r.over > 0 && income;
         return (
-          <tr key={r.line.id} className={cx(r.line.closed && 'closed', isOver && 'is-over')}>
+          <tr key={r.line.id} className={cx(r.line.closed && 'closed', isOver && 'is-over', isSurplus && 'is-surplus')}>
             <td className="c-name">
               <div className="bt-line">
                 <button type="button" className="bt-name" onClick={() => c && onEditCategory(c)} title="Edit category">
@@ -531,6 +533,10 @@ function SectionRows({ showHead, name, totals, lines, m, update, isFuture, month
               {isOver ? (
                 <span className="badge bad" title="Spent more than estimated">
                   over <Money v={r.over} />
+                </span>
+              ) : isSurplus ? (
+                <span className="badge good" title="Received more than estimated">
+                  surplus <Money v={r.over} />
                 </span>
               ) : r.remaining > 0 ? (
                 <b className="bt-remaining"><Money v={r.remaining} /></b>
