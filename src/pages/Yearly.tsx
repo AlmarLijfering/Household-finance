@@ -5,7 +5,7 @@ import { openArchiveView } from '../lib/archive';
 import { useModel } from '../lib/useModel';
 import { useMemo } from 'react';
 import { yearlyPlan, yearlyCandidates, yearlySub, yearlyView } from '../lib/calc/yearly';
-import { ListTools, useViewPref, type SortBy } from '../components/ListTools';
+import { ListTools, useViewPref, type SortBy, type SortDir } from '../components/ListTools';
 import { put, del, commit } from '../lib/db';
 import { AmountInput, Field, Icon, Modal, Money, useToast } from '../components/ui';
 import { CategorySelect } from '../components/TxEditor';
@@ -57,7 +57,8 @@ export default function Yearly() {
   // by due date, or by category (sub category, like the sections of Planned costs in the budget) and by date inside it
   const [sort, setSort] = useViewPref<SortBy>('yearly.sort', 'category');
   const [openOnly, setOpenOnly] = useViewPref<boolean>('yearly.openOnly', false);
-  const groupedRows = yearlyView(m, p.rows, { sort, openOnly });
+  const [dir, setDir] = useViewPref<SortDir>('yearly.dir', 'asc');
+  const groupedRows = yearlyView(m, p.rows, { sort, openOnly, dir });
   const shownCount = groupedRows.reduce((a, g) => a + g.rows.length, 0);
   const openRows = p.rows.filter((r) => !r.paid);
   async function giveCategories() {
@@ -138,7 +139,7 @@ export default function Yearly() {
       </div>
 
       {p.rows.length ? (
-        <ListTools sort={sort} onSort={setSort} openOnly={openOnly} onOpenOnly={setOpenOnly} openCount={openRows.length} overdueCount={openRows.filter((r) => r.status === 'overdue').length} shown={shownCount} total={p.rows.length} noun="item" />
+        <ListTools sort={sort} onSort={setSort} dir={dir} onDir={setDir} openOnly={openOnly} onOpenOnly={setOpenOnly} openCount={openRows.length} overdueCount={openRows.filter((r) => r.status === 'overdue').length} shown={shownCount} total={p.rows.length} noun="item" />
       ) : null}
       {p.rows.length ? (
         <div className="panel flush section" style={{ marginTop: 'var(--s3)' }}>

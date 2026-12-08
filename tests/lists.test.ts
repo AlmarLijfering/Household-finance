@@ -54,6 +54,14 @@ describe('yearly expenses list', () => {
       ['', ['SmugMug']]
     ]);
   });
+  it('can put the newest due date first, also inside each sub category', () => {
+    expect(names(yearlyView(withSubs, rows, { sort: 'date', openOnly: false, dir: 'desc' }))).toEqual([[null, ['Xmass', 'Ro Vignet', 'SmugMug', 'ITP']]]);
+    expect(names(yearlyView(withSubs, rows, { sort: 'category', openOnly: false, dir: 'desc' }))).toEqual([
+      ['Car', ['Ro Vignet', 'ITP']],
+      ['Presents', ['Xmass']],
+      ['', ['SmugMug']]
+    ]);
+  });
   it('shows only what is still open or overdue', () => {
     expect(names(yearlyView(withSubs, rows, { sort: 'category', openOnly: true }))).toEqual([
       ['Car', ['Ro Vignet']],
