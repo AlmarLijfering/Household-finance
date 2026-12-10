@@ -233,11 +233,12 @@ function carryFor(m: Model, line: BudgetLine, month: MonthKey, depth: number): n
 }
 
 /** Copy a month's lines into another month (baseline = previous estimate, nothing closed). */
-export function linesForCopy(m: Model, from: MonthKey, to: MonthKey, newId: () => string): BudgetLine[] {
+/** Lines of `from` as a fresh budget for `to`. Notes stay behind unless `opts.notes` is set. */
+export function linesForCopy(m: Model, from: MonthKey, to: MonthKey, newId: () => string, opts: { notes?: boolean } = {}): BudgetLine[] {
   const startTo = periodStart(m, to);
   return [...m.budgetLines, ...closedMonthLines(m, from)]
     .filter((b) => b.month === from && categoryActiveOn(m.categoryById.get(b.categoryId), startTo))
-    .map((b) => ({ ...b, id: newId(), month: to, baseline: b.baseline, estimate: b.baseline, closed: false, note: undefined, updatedAt: '' }));
+    .map((b) => ({ ...b, id: newId(), month: to, baseline: b.baseline, estimate: b.baseline, closed: false, note: opts.notes ? b.note : undefined, updatedAt: '' }));
 }
 
 /** Annual view: estimate and actual per category per month. */
