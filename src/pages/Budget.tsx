@@ -107,12 +107,15 @@ function MonthView({ m, month, setMonth }: { m: Model; month: string; setMonth: 
   const everydayMissing = mb.unbudgeted.filter((u) => u.everyday);
   const groupFilter = (code: string, name: string): DrillFilter => ({ title: name, from: month, groupCode: code });
 
+  const [copyNotes, setCopyNotes] = useState(false);
+  const prevNotes = useMemo(() => (prevWithLines ? linesForCopy(m, prevWithLines, month, () => '', { notes: true }).filter((l) => l.note).length : 0), [m, prevWithLines, month]);
   async function copyFrom(src: string) {
-    const lines = linesForCopy(m, src, month, uid);
+    const lines = linesForCopy(m, src, month, uid, { notes: copyNotes });
     // What last month leaves over arrives through the "Carry over" row, so "Remainder last month" stays empty.
     const remainderCat = m.categories.find((c) => c.code === 'IC015');
     for (const l of lines) if (remainderCat && l.categoryId === remainderCat.id) Object.assign(l, { baseline: 0, estimate: 0 });
-    const note = '';
+    const noted = lines.filter((l) => l.note).length;
+    const note = noted ? ` with ${noted} note${noted === 1 ? '' : 's'}` : '';
     await commit(lines.map((l) => ({ table: 'budgetLines' as const, put: l })), `Create budget ${month}`);
     toast(`${lines.length} lines copied from ${monthLabel(src)}${note}`);
   }
@@ -131,7 +134,8 @@ function MonthView({ m, month, setMonth }: { m: Model; month: string; setMonth: 
   const fromReserves = shownGroups.filter((g) => g.code === 'DIV');
   const balance = {
     baseline: mb.start.baseline + sum(totals.map((g) => (g.kind === 'income' ? g.baseline : -g.baseline))),
-    estimate: mb.start.estimate + sum(totals.map((g) => (g.kind === 'income' ? g.estimate : -g.estimate))),
+    // the starting-figure estimate is shown above but not counted: Estimate, like Actual, is income minus costs
+    estimate: sum(totals.map((g) => (g.kind === 'income' ? g.estimate : -g.estimate))),
     actual: sum(totals.map((g) => (g.kind === 'income' ? g.actual : -g.actual))),
     remaining: mb.start.balance + sum(totals.map((g) => (g.kind === 'income' ? g.remaining : -g.remaining)))
   };
@@ -178,6 +182,11 @@ function MonthView({ m, month, setMonth }: { m: Model; month: string; setMonth: 
                   ? `Start from ${monthLabel(prevWithLines)}: every line is copied with its baseline as the new estimate, nothing closed.`
                   : 'Add lines one by one, or import the budget sheets from your Excel workbook.'}
               </p>
+              {prevWithLines ? (
+                <label className="check" style={{ display: 'flex', marginBottom: 'var(--s4)' }} title={prevNotes ? undefined : `No line in ${monthLabel(prevWithLines)} has a note`}>
+                  <input type="checkbox" checked={copyNotes} disabled={!prevNotes} onChange={(e) => setCopyNotes(e.target.checked)} /> Also copy the notes{prevNotes ? ` (${prevNotes} line${prevNotes === 1 ? '' : 's'})` : ' (none)'}
+                </label>
+              ) : null}
               <div className="actions">
                 {prevWithLines ? (
                   <button className="btn primary" onClick={() => copyFrom(prevWithLines)}>

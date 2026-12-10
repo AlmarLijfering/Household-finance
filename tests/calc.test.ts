@@ -269,3 +269,16 @@ describe('categories with an end date', () => {
     expect(r.changes).toHaveLength(0);
   });
 });
+
+describe('copying a budget to a new month', () => {
+  const g = { id: 'g', code: 'PC', name: 'Planned costs', kind: 'expense' as const, sort: 0, updatedAt: '' };
+  const cats = [{ id: 'food', code: 'PC061', name: 'Food', groupId: 'g', sort: 0, updatedAt: '' }];
+  const m = base({ groups: [g], categories: cats, budgetLines: [{ id: 'a', month: '2026-10', categoryId: 'food', baseline: 10000, estimate: 12000, closed: true, note: 'birthday', sort: 0, updatedAt: '' }] });
+  it('leaves notes behind by default', () => {
+    expect(linesForCopy(m, '2026-10', '2026-11', () => 'x')[0].note).toBeUndefined();
+  });
+  it('copies notes when asked', () => {
+    const [l] = linesForCopy(m, '2026-10', '2026-11', () => 'x', { notes: true });
+    expect(l).toMatchObject({ id: 'x', month: '2026-11', estimate: 10000, closed: false, note: 'birthday' });
+  });
+});
