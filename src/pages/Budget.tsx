@@ -132,12 +132,14 @@ function MonthView({ m, month, setMonth }: { m: Model; month: string; setMonth: 
   // Like the workbook: spending paid out of reserve funds is shown but left out of the balance.
   const totals = shownGroups.filter((g) => g.code !== 'DIV');
   const fromReserves = shownGroups.filter((g) => g.code === 'DIV');
+  const signed = (g: (typeof totals)[number], v: number) => (g.kind === 'income' ? v : -v);
+  // Per line, a closed line counts its actual and an open line the larger of estimate and actual,
+  // which per group is exactly actual + remaining. All three are income minus costs.
   const balance = {
-    baseline: mb.start.baseline + sum(totals.map((g) => (g.kind === 'income' ? g.baseline : -g.baseline))),
-    // the starting-figure estimate is shown above but not counted: Estimate, like Actual, is income minus costs
-    estimate: sum(totals.map((g) => (g.kind === 'income' ? g.estimate : -g.estimate))),
-    actual: sum(totals.map((g) => (g.kind === 'income' ? g.actual : -g.actual))),
-    remaining: mb.start.balance + sum(totals.map((g) => (g.kind === 'income' ? g.remaining : -g.remaining)))
+    expected: sum(totals.map((g) => signed(g, g.actual + g.remaining))),
+    actual: sum(totals.map((g) => signed(g, g.actual))),
+    // money now + what is still expected beyond the actuals = the "Free at month end" figure above
+    remaining: mb.start.balance + sum(totals.map((g) => signed(g, g.remaining)))
   };
 
   return (
@@ -284,6 +286,7 @@ function MonthView({ m, month, setMonth }: { m: Model; month: string; setMonth: 
                     </tr>
                   ))}
                 </tbody>
+                {fromReserves.length ? (
                 <tfoot>
                   {fromReserves.map((g) => (
                     <tr key={g.code} className="muted" style={{ fontWeight: 400 }}>
@@ -294,15 +297,27 @@ function MonthView({ m, month, setMonth }: { m: Model; month: string; setMonth: 
                       <td className="r" style={{ fontWeight: 400 }}><Money v={g.remaining} /></td>
                     </tr>
                   ))}
-                  <tr className="balance-total">
-                    <td>Balance</td>
-                    <td className="r desk-only"><Money v={balance.baseline} tone /></td>
-                    <td className="r"><Money v={balance.estimate} tone /></td>
-                    <td className="r"><Money v={balance.actual} tone /></td>
-                    <td className="r"><Money v={balance.remaining} tone /></td>
-                  </tr>
                 </tfoot>
+                ) : null}
               </table>
+            </div>
+            <div className="bgroup-head static balance-foot" style={groupVar(null)}>
+              <span className="bgroup-title">Balance</span>
+              <span className="bgroup-sub">Income minus costs</span>
+              <span className="bgroup-figs">
+                <span title="Income minus costs, per line: closed = actual, open = the larger of estimate and actual">
+                  <small>Expected</small>
+                  <b><Money v={balance.expected} tone /></b>
+                </span>
+                <span title="Received minus spent so far">
+                  <small>Actual</small>
+                  <b><Money v={balance.actual} tone /></b>
+                </span>
+                <span className="emph" title="Current accounts and cash, plus income still to come, minus what is still open — the same as Free at month end above">
+                  <small>Free at month end</small>
+                  <b><Money v={balance.remaining} tone /></b>
+                </span>
+              </span>
             </div>
           </div>
 

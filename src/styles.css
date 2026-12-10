@@ -1586,9 +1586,12 @@ tr:hover .bt-x,
   background: var(--paper);
   border-radius: 6px;
 }
-.balance-table tfoot tr.balance-total td {
-  background: var(--paper);
-  font-size: 15.5px;
+/* Balance totals: styled like a group card header, but closing the table */
+.bgroup-head.balance-foot {
+  border-bottom: 0;
+  border-top: 2px solid color-mix(in srgb, var(--g) 35%, #fff);
+}
+.bgroup-head.balance-foot .bgroup-title {
   font-family: var(--display);
 }
 
@@ -1918,9 +1921,6 @@ table.t.bt tbody tr.bsec:hover td {
   .balance-table .input.inline {
     width: 82px;
     font-size: 13px;
-  }
-  .balance-table tfoot tr.balance-total td {
-    font-size: 14px;
   }
 }
 table.t.grid td {
