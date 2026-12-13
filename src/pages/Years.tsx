@@ -1,3 +1,4 @@
+import { Link } from 'react-router-dom';
 import { useMemo, useState } from 'react';
 import { useLiveQuery } from 'dexie-react-hooks';
 import { useModel, loadModel } from '../lib/useModel';
@@ -71,7 +72,7 @@ export default function Years() {
         </p>
       </div>
 
-      {droppedForClosed ? <div className="notice warn">{n(droppedForClosed, 'change')} made on this device to a year that was closed on another device {droppedForClosed === 1 ? 'was' : 'were'} not applied.</div> : null}
+      {droppedForClosed ? <div className="notice warn">{n(droppedForClosed, 'change')} made on this device to a year that was closed on another device {droppedForClosed === 1 ? 'was' : 'were'} not applied. <Link to="/settings/data">Download edit details</Link></div> : null}
       {err ? <div className="notice bad">{err}</div> : null}
       {busy ? <div className="notice info">{busy}…</div> : null}
 

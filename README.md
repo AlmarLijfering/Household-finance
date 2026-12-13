@@ -4,6 +4,21 @@ A personal finance app for the two of you: accounts and day-to-day spending, mon
 
 It runs as an installable web app (PWA) on Windows, macOS, iPhone and iPad. There is no server. Data is stored on each device and synced through one encrypted file in a shared OneDrive Personal folder.
 
+## Everyday and Planning
+
+Open **Overview** to switch modes. The dashboard shows the bank balance in current accounts today, available funds for the budget month, the projected closing balance, bills and subscriptions due through seven days from today, and the lowest projected everyday balance before the next income. The bank figure excludes cash. The budget includes cash and uses each transaction's assigned month. The closing projection adds remaining budgeted income and subtracts open costs and reservations. The seven-day total includes all matching bills, even when the preview shows only eight rows.
+
+- **Everyday** includes recent transactions, payments and exceptions. **Daily cash flow** uses bank dates for the next 35 days. Select an account to set its minimum balance. Scheduled transfers affect both accounts. The calendar excludes overdue and undated commitments. Check overdue payments separately. The low point includes today's opening figure and daily closes before the next non-transfer inflow, or the whole window when no inflow is scheduled.
+- **Household review** lists bank differences, unclassified entries, month assignments, unpaid bills and budget exceptions. Save a projection to compare changes before sign-off. Signing off stores the current comparison and reviewer. Later changes can reopen the review. This does not close the year.
+- **Planning** links to the spreadsheet budget, scenarios, reports and **Reserve planner**. The planner tests a top-up and monthly contributions on the first of each remaining month after the current month. Each year starts with today's linked balance. The preview does not move money or change settings.
+- **Subscription monitor** compares the latest charge with the scheduled price. Check suggested payee matches before accepting a new amount. Mark an unusual charge as a one-off. Renewal and cancellation reminders use the dates entered on the subscription and appear within 30 days or when overdue.
+
+## Recovery and imports
+
+A sync upload acknowledges only the edits captured with that snapshot. Unlocking the same household keeps pending changes. A shared restore requires sync to finish first, checks a separate encrypted safety copy in OneDrive and replaces the shared file conditionally. A local restore replaces pending edits and keeps one previous download under **Settings → Export & backup**. A local JSON download is unencrypted.
+
+Keep **Skip already imported** enabled when repeating a plan import. Undo can restore the budget and annual rows replaced by imports made with this version. Undo the latest overlapping import first. Earlier duplicates are left untouched. Older imports have no saved history of replaced rows.
+
 ## Try it locally
 
 ```bash

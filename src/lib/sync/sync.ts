@@ -1,5 +1,7 @@
 // OneDrive sync: one authoritative encrypted snapshot, conditional writes, op replay.
-import { db, exportSnapshot, loadSnapshot, applyOps, getKV, setKV } from '../db';
+import { TABLES } from '../types';
+import { deviceId } from '../util';
+import { db, del, put, exportSnapshot, loadSnapshot, applyOps, getKV, setKV } from '../db';
 import type { Op, Snapshot } from '../types';
 import { decryptJson, encryptJson, type Envelope, type Keyring } from './crypto';
 import { buildModel, DEFAULT_SETTINGS } from '../calc/model';
@@ -69,8 +71,12 @@ export async function persistKey(k: CryptoKey, ring: Keyring) {
   setKey(k, ring);
   await setKV('sync.key', k); // non-extractable: the raw key bytes cannot be read back out
   await setKV('sync.keyring', ring);
+  const state = await getKV<SyncState>('sync.state');
+  if (state?.location) await setKV('sync.source', state.location);
 }
 export async function forgetKey() {
+  const state = await getKV<SyncState>('sync.state');
+  if (state?.location && state.etag) await setKV('sync.source', state.location);
   setKey(null, null);
   await db.kv.delete('sync.key');
   await db.kv.delete('sync.keyring');
@@ -97,6 +103,7 @@ async function readRemote(loc: Location, knownEtag?: string | null): Promise<{ e
   const f = await download(loc, SNAPSHOT_PATH);
   if (!f) return null;
   const env = JSON.parse(new TextDecoder().decode(f.body)) as Envelope;
+  if (!f.meta.eTag) throw new Error('OneDrive did not return a version for the household file. No changes were uploaded.');
   const snapshot = await decryptJson<Snapshot>(dataKey!, env, keyring ?? undefined);
   return { etag: f.meta.eTag!, snapshot, meta: f.meta };
 }
@@ -105,6 +112,16 @@ function noteRemote(state: SyncState, meta?: DriveItem | null) {
   if (meta.lastModifiedDateTime) state.remoteUpdatedAt = meta.lastModifiedDateTime;
   const by = meta.lastModifiedBy?.user?.displayName;
   if (by) state.remoteUpdatedBy = by;
+}
+
+// A Web Lock also protects separate windows of the installed PWA.
+let work = Promise.resolve();
+function exclusive<T>(job: () => Promise<T>): Promise<T> {
+  const run = () => typeof navigator !== 'undefined' && navigator.locks
+    ? navigator.locks.request('pfm-household-sync', job) : job();
+  const result = work.then(run);
+  work = result.then(() => undefined, () => undefined);
+  return result;
 }
 
 let running: Promise<void> | null = null;
@@ -122,7 +139,7 @@ export function syncNow(opts: { publish?: () => Promise<void> } = {}): Promise<v
     try {
       do {
         again = false;
-        await syncOnce(opts);
+        await exclusive(() => syncOnce(opts));
       } while (again);
     } finally {
       running = null;
@@ -140,64 +157,79 @@ async function syncOnce(opts: { publish?: () => Promise<void> }) {
   const loc = state.location;
   try {
     for (let attempt = 0; attempt < 4; attempt++) {
-      const pending = await db.pending.orderBy('at').toArray();
       const remote = await readRemote(loc, state.etag);
+      if (!remote && state.etag) throw new Error('Household file missing. Check the OneDrive folder before syncing again.');
       state.lastCheckAt = new Date().toISOString();
       noteRemote(state, remote?.meta);
-      let applied = state.appliedOps;
-      let revision = state.revision;
-      let changedRemotely = false;
 
-      if (remote && remote.snapshot && remote.etag !== state.etag) {
-        // Someone else saved. Load their snapshot, then replay our retained edits on top.
-        changedRemotely = true;
-        const already = new Set(remote.snapshot!.appliedOps);
-        let mine = pending.filter((o) => !already.has(o.opId));
-        // edits made on this device to a year that was closed elsewhere in the meantime are not applied
-        const remoteModel = buildModel({ ...(remote.snapshot.data as any), settings: remote.snapshot.data.settings?.[0] ?? DEFAULT_SETTINGS, closedYears: remote.snapshot.data.closedYears ?? [] });
-        const stale = mine.filter((o) => opTouchesClosed(remoteModel, o));
-        if (stale.length) {
-          await db.pending.bulkDelete(stale.map((o) => o.opId));
-          mine = mine.filter((o) => !stale.includes(o));
-          emit({ message: `${stale.length} change${stale.length === 1 ? '' : 's'} to a closed year ${stale.length === 1 ? 'was' : 'were'} not applied` });
-          droppedForClosed += stale.length;
+      // No network calls inside this transaction. An edit is either replayed and
+      // included in this exact snapshot, or stays queued for the next upload.
+      const captured = await db.transaction('rw', db.tables, async () => {
+        let ops = await db.pending.orderBy('at').toArray();
+        ops.sort((a, b) => (a.sequence ?? 0) - (b.sequence ?? 0));
+        const conflicts: Conflict[] = [];
+        const incoming = remote?.snapshot;
+        if (incoming) {
+          validateSnapshot(incoming);
+          const already = new Set(incoming.appliedOps);
+          const done = ops.filter(o => already.has(o.opId));
+          ops = ops.filter(o => !already.has(o.opId));
+          const model = buildModel({ ...incoming.data, settings: incoming.data.settings?.[0] ?? DEFAULT_SETTINGS });
+          const stale = ops.filter(o => opTouchesClosed(model, o));
+          if (stale.length) {
+            await setKV('closed.rejected', [...(await getKV<Op[]>('closed.rejected') ?? []), ...stale]);
+            droppedForClosed += stale.length;
+            ops = ops.filter(o => !stale.includes(o));
+          }
+          conflicts.push(...findConflicts(incoming, ops, state.lastSyncAt));
+          await loadSnapshot(incoming);
+          await applyOps(ops);
+          await db.pending.bulkDelete([...done, ...stale].map(o => o.opId));
         }
-        const conflicts = findConflicts(remote.snapshot, mine, state.lastSyncAt);
-        await loadSnapshot(remote.snapshot);
-        await applyOps(mine);
-        // ops that the remote already contains (an earlier upload did land) are done
-        const done = pending.filter((o) => already.has(o.opId)).map((o) => o.opId);
-        if (done.length) await db.pending.bulkDelete(done);
-        applied = remote.snapshot.appliedOps;
-        revision = remote.snapshot.revision;
-        if (conflicts.length) emit({ conflicts: [...status.conflicts, ...conflicts] });
-        state.etag = remote.etag;
+        const revision = incoming?.revision ?? state.revision;
+        const applied = incoming?.appliedOps ?? state.appliedOps;
+        const ids = ops.map(o => o.opId);
+        const resave = await getKV<string>('sync.resave');
+        const snapshot = ids.length || !remote || resave
+          ? await exportSnapshot(revision + 1, [...applied, ...ids]) : null;
+        return { snapshot, ids, conflicts, revision, applied, resave };
+      });
+      const { snapshot: snap, ids, conflicts, revision, applied } = captured;
+      if (conflicts.length) {
+        const unique = new Map([...status.conflicts, ...conflicts].map(c => [c.op.opId, c]));
+        emit({ conflicts: [...unique.values()] });
       }
-
-      const toSend = await db.pending.orderBy('at').toArray();
-      if (!toSend.length && remote) {
+      if (remote) {
+        state.etag = remote.etag;
         state.revision = revision;
         state.appliedOps = applied;
+      }
+      if (!snap) {
         state.lastSyncAt = new Date().toISOString();
         state.lastError = undefined;
         await saveState(state);
-        if (changedRemotely || state.lastReportRevision !== revision) await publish(opts, state);
-        return emit({ phase: 'idle', message: 'Up to date' });
+        if (remote?.snapshot || state.lastReportRevision !== revision) await publish(opts, state);
+        return finishSync();
       }
 
-      const nextApplied = [...applied, ...toSend.map((o) => o.opId)].slice(-5000);
-      const snap = await exportSnapshot(revision + 1, nextApplied);
       const env = await encryptJson(dataKey!, keyring!.keyId, snap);
       const body = new Blob([JSON.stringify(env)], { type: 'application/json' });
       try {
         const item = await upload(loc, SNAPSHOT_PATH, body, remote ? remote.etag : null);
-        await db.pending.bulkDelete(toSend.map((o) => o.opId));
-        Object.assign(state, { etag: item.eTag, revision: revision + 1, appliedOps: nextApplied, lastSyncAt: new Date().toISOString(), lastError: undefined });
-        noteRemote(state, item);
-        await saveState(state);
+        if (!item.eTag) throw new Error('OneDrive did not confirm the saved version. Edits remain queued for verification.');
+        const saved = { ...state, etag: item.eTag, revision: snap.revision, appliedOps: snap.appliedOps,
+          lastSyncAt: new Date().toISOString(), lastError: undefined };
+        noteRemote(saved, item);
+        await db.transaction('rw', db.pending, db.kv, async () => {
+          await db.pending.bulkDelete(ids);
+          if (captured.resave && captured.resave === await getKV('sync.resave')) await db.kv.delete('sync.resave');
+          await setKV('sync.state', saved);
+        });
+        Object.assign(state, saved);
+        emit({ state: saved });
         await maybeBackup(loc, state, body);
         await publish(opts, state);
-        return emit({ phase: 'idle', message: 'Up to date' });
+        return finishSync();
       } catch (e) {
         if (e instanceof PreconditionFailed) continue; // someone saved in between: reload and replay
         throw e;
@@ -220,13 +252,25 @@ async function syncOnce(opts: { publish?: () => Promise<void> }) {
   }
 }
 
+async function finishSync() {
+  if (await db.pending.count() || await getKV('sync.resave')) {
+    again = true;
+    return emit({ phase: 'syncing', message: 'Saving newer changes…' });
+  }
+  emit({ phase: 'idle', message: status.conflicts.length ? 'Review overlapping changes' : 'Up to date' });
+}
+
 /** Local edits to records that someone else also changed since our last sync. */
 function findConflicts(remote: Snapshot, mine: Op[], since?: string): Conflict[] {
   if (!since) return [];
   const out: Conflict[] = [];
+  const created = new Set<string>();
   for (const op of mine) {
+    const id = op.table + '/' + op.key;
+    if (op.existed === false) created.add(id);
     const rows = (remote.data as any)[op.table] as Array<{ id: string; updatedAt?: string }> | undefined;
     const r = rows?.find((x) => x.id === op.key);
+    if (!r && op.existed && !created.has(id)) out.push({ op, remote: null });
     if (r && r.updatedAt && r.updatedAt > since) out.push({ op, remote: r });
   }
   return out;
@@ -234,12 +278,13 @@ function findConflicts(remote: Snapshot, mine: Op[], since?: string): Conflict[]
 
 /** Keep the other person's version of a conflicting record instead of ours. */
 export async function keepTheirs(c: Conflict) {
-  const { put } = await import('../db');
   if (c.remote) await put(c.op.table, c.remote as any, 'Kept version from OneDrive');
+  else await del(c.op.table, c.op.key, 'Kept deletion from OneDrive');
   dismissConflict(c);
 }
 export function dismissConflict(c: Conflict) {
-  emit({ conflicts: status.conflicts.filter((x) => x.op.opId !== c.op.opId) });
+  const conflicts = status.conflicts.filter((x) => x.op.opId !== c.op.opId);
+  emit({ conflicts, ...(!conflicts.length && status.message==='Review overlapping changes' ? {message:'Review complete'} : {}) });
 }
 
 async function maybeBackup(loc: Location, state: SyncState, body: Blob) {
@@ -276,22 +321,102 @@ export async function listBackups(): Promise<DriveItem[]> {
   return (await listChildren(s.location, 'Backups')).filter((x) => x.name.endsWith('.json')).sort((a, b) => (b.lastModifiedDateTime ?? '').localeCompare(a.lastModifiedDateTime ?? ''));
 }
 
-/** Restore a backup: it becomes the new household snapshot (a normal conditional save). */
+export function validateSnapshot(s: Snapshot) {
+  if (s?.format !== 'pfm-snapshot' || s.version !== 1 || !s.data || !Array.isArray(s.appliedOps) || !Number.isSafeInteger(s.revision))
+    throw new Error('Unsupported or incomplete household backup.');
+  for (const t of TABLES) {
+    // Older versions predate these tables.
+    if ((t === 'closedYears' || t === 'monthPlans') && !(t in s.data)) continue;
+    const rows = s.data[t];
+    if (!Array.isArray(rows) || rows.some(r => !r || typeof r.id !== 'string' || !r.id) ||
+        new Set(rows.map(r => r.id)).size !== rows.length)
+      throw new Error(`Invalid or duplicate records in ${t}.`);
+  }
+  if (s.data.transactions.some(t => !Number.isSafeInteger(t.amount) || !t.date || !t.accountId))
+    throw new Error('Invalid transaction in the household backup.');
+}
+
 export async function restoreBackup(name: string) {
-  const s = await loadState();
-  if (!s.location || !dataKey) throw new Error('Sync is not unlocked');
-  const f = await download(s.location, `Backups/${name}`);
-  if (!f) throw new Error('Backup not found');
-  const snap = await decryptJson<Snapshot>(dataKey, JSON.parse(new TextDecoder().decode(f.body)), keyring ?? undefined);
-  await db.pending.clear();
-  await loadSnapshot(snap);
-  // Re-save every record as a fresh op so the restore is uploaded like any other change.
-  const { TABLES } = await import('../types');
-  const ops: Op[] = [];
-  const at = new Date().toISOString();
-  for (const t of TABLES) for (const r of (snap.data as any)[t] ?? []) ops.push({ opId: crypto.randomUUID(), table: t, kind: 'put', key: r.id, record: r, at, device: 'restore', label: `Restore ${name}` });
-  await db.pending.bulkPut(ops);
-  await syncNow();
+  return exclusive(async () => {
+    const s = await loadState();
+    if (!s.location || !dataKey) throw new Error('Sync is not unlocked');
+    const f = await download(s.location, `Backups/${name}`);
+    if (!f) throw new Error('Backup not found');
+    const snap = await decryptJson<Snapshot>(dataKey, JSON.parse(new TextDecoder().decode(f.body)), keyring ?? undefined);
+    await replaceHousehold(s, snap);
+  });
+}
+
+export function restoreExport(snap: Snapshot) {
+  return exclusive(async () => replaceHousehold(await loadState(), snap));
+}
+
+async function replaceHousehold(state: SyncState, snap: Snapshot) {
+  validateSnapshot(snap);
+  const loc = state.location;
+  if (!loc) {
+    await db.transaction('rw', db.tables, async () => {
+      await setKV('restore.previous', await exportSnapshot(0, []));
+      await loadSnapshot(snap);
+      await db.pending.clear();
+      await db.kv.bulkDelete(['sync.source', 'sync.resave']);
+    });
+    return;
+  }
+  const key = dataKey, ring = keyring;
+  if (!key || !ring) throw new Error('Unlock sync before restoring.');
+  if (await db.pending.count()) throw new Error('Sync pending edits before restoring. Nothing has been replaced.');
+  emit({ phase: 'syncing', message: 'Verifying backup…' });
+  try {
+    const current = await readRemote(loc);
+    if (!current?.snapshot || !current.etag) throw new Error('Could not verify the current household file.');
+    validateSnapshot(current.snapshot);
+    const encode = async (value: Snapshot) => new Blob(
+      [JSON.stringify(await encryptJson(key, ring.keyId, value))], { type: 'application/json' });
+    const path = `Backups/before-restore-${new Date().toISOString().replace(/[:.]/g, '')}-${crypto.randomUUID()}.json`;
+    const backup = await encode(current.snapshot);
+    await upload(loc, path, backup, null);
+    const verify = await download(loc, path);
+    if (!verify || new TextDecoder().decode(verify.body) !== await backup.text()) throw new Error('Could not verify the safety backup.');
+    // Use replacement semantics, including deletions. Never merge a stale backup.
+    const now = new Date().toISOString();
+    const next = { ...snap, revision: current.snapshot.revision + 1, appliedOps: current.snapshot.appliedOps,
+      savedBy: deviceId(), savedAt: now };
+    const body = await encode(next);
+    if (await db.pending.count()) throw new Error('New edits arrived. Sync them before restoring.');
+    const saved = await upload(loc, SNAPSHOT_PATH, body, current.etag);
+    if (!saved.eTag) throw new Error('OneDrive did not confirm the restored version. Sync again to verify.');
+    const updated = { ...state, revision: next.revision, etag: saved.eTag, appliedOps: next.appliedOps,
+      lastSyncAt: now, lastCheckAt: now, lastBackupAt: now, lastReportRevision: undefined, lastError: undefined };
+    noteRemote(updated, saved);
+    const pending = await db.transaction('rw', db.tables, async () => {
+      // Commits made during the PUT are newer than the restore and stay queued.
+      const edits = await db.pending.orderBy('at').toArray();
+      await loadSnapshot(next);
+      await db.kv.delete('sync.resave');
+      await applyOps(edits.sort((a,b) => (a.sequence ?? 0) - (b.sequence ?? 0)));
+      await setKV('sync.state', updated);
+      return edits.length;
+    });
+    emit({ state: updated, conflicts: [], phase: 'idle', message: pending ? 'Restored · newer edits pending' : 'Backup restored' });
+  } catch (e) {
+    const message = e instanceof PreconditionFailed ? 'OneDrive changed. Refresh and review the latest version before restoring.' :
+      e instanceof Error ? e.message : String(e);
+    emit({ phase: 'error', message });
+    throw new Error(message);
+  }
+}
+
+/** Unlock is never permission to discard or merge an unrelated local ledger. */
+export async function unlockExisting(key: CryptoKey, ring: Keyring) {
+  const state = await loadState();
+  const loc = state.location;
+  if (!loc) throw new Error('Choose a household first.');
+  const source = await getKV<Location>('sync.source');
+  const same = source?.driveId === loc.driveId && source.folderId === loc.folderId;
+  if (!state.etag && !same && (await db.pending.count() || await db.groups.count()))
+    throw new Error('This device already contains household data. Keep it here and join from a separate browser profile, or back it up and clear the device first.');
+  await persistKey(key, ring);
 }
 
 export async function connectLocation(loc: Location) {
@@ -301,8 +426,8 @@ export async function connectLocation(loc: Location) {
 }
 export async function disconnect() {
   const s = await loadState();
-  await saveState({ revision: s.revision, appliedOps: [] });
   await forgetKey();
+  await saveState({ revision: s.revision, appliedOps: [] });
   emit({ phase: 'not-set-up', message: 'OneDrive sync is not set up' });
 }
 
@@ -317,12 +442,8 @@ export async function writeKeyring(loc: Location, ring: Keyring, etag: string | 
 
 /** Upload the full current state now (used right after a key rotation). */
 export async function forceResave() {
-  const all = await exportSnapshot(0, []);
-  const ops: Op[] = [];
-  const at = new Date().toISOString();
-  for (const [t, rows] of Object.entries(all.data)) for (const r of rows as any[]) ops.push({ opId: crypto.randomUUID(), table: t as any, kind: 'put', key: r.id, record: r, at, device: 'rotate' });
-  await db.pending.bulkPut(ops);
-  const s = await loadState();
-  await saveState({ ...s, etag: s.etag }); // keep etag: the next save is still conditional
+  // A re-encryption is not an edit to every row. Use the same atomic capture
+  // as regular uploads, preserving changes that arrive on another device.
+  await setKV('sync.resave', crypto.randomUUID());
   return syncNow();
 }

@@ -14,6 +14,11 @@ export interface MenuItemDef {
 }
 
 export const MENU_ITEMS: MenuItemDef[] = [
+  { id: 'planning', to: '/planning', label: 'Planning', icon: 'forecast', desc: 'Monthly decisions and trends', area: 'daily' },
+  { id: 'calendar', to: '/calendar', label: 'Daily cash flow', icon: 'calendar', desc: 'Balances over the next 35 days', area: 'daily' },
+  { id: 'review', to: '/review', label: 'Household review', icon: 'check', desc: 'Review exceptions and balance changes', area: 'daily' },
+  { id: 'funding', to: '/funding', label: 'Reserve planner', icon: 'envelope', desc: 'Test fund contributions against due dates', area: 'daily' },
+  { id: 'subscriptions', to: '/subscriptions', label: 'Subscriptions', icon: 'repeat', desc: 'Price changes and renewals', area: 'daily' },
   { id: 'budget', to: '/budget', label: 'Budget', icon: 'budget', desc: 'This month’s budget and the year view', area: 'daily' },
   { id: 'accounts', to: '/accounts', label: 'Accounts', icon: 'accounts', desc: 'Balances and bank balances', area: 'daily' },
   { id: 'transactions', to: '/transactions', label: 'Transactions', icon: 'list', desc: 'Search and filter everything', area: 'daily' },
@@ -53,7 +58,7 @@ export const newSectionId = () => 's' + Math.random().toString(36).slice(2, 8);
 
 export const DEFAULT_MENU: MenuConfig = {
   v: 2,
-  rows: ['budget', 'accounts', 'transactions', 'overview', 'yearly', 'forecast', 'reports'].map(page).concat([{ kind: 'section', id: 'lower' }, page('settings')]),
+  rows: ['overview', 'transactions', 'budget', 'accounts', 'calendar', 'recurring', 'review', 'yearly', 'forecast', 'reports'].map(page).concat([{ kind: 'section', id: 'lower' }, page('settings')]),
   start: 'overview',
   bar: null
 };

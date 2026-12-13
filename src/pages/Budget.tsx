@@ -1,3 +1,4 @@
+import { Link, useLocation } from 'react-router-dom';
 import { BillsBadge } from '../components/BillsBadge';
 import { createContext, useContext, useMemo, useState } from 'react';
 import { useModel } from '../lib/useModel';
@@ -21,7 +22,8 @@ export default function Budget() {
   const m = useModel();
   const [view, setView] = useState<'month' | 'year'>('month');
   // a closed year opens on its last month with a budget
-  const [month, setMonth] = useState(() => (ARCHIVE_YEAR ? [...m.budgetLines].map((b) => b.month).sort().pop() ?? `${ARCHIVE_YEAR}-12` : currentBudgetMonth(m)));
+  const loc = useLocation();
+  const [month, setMonth] = useState<string>(() => (ARCHIVE_YEAR ? [...m.budgetLines].map((b) => b.month).sort().pop() ?? `${ARCHIVE_YEAR}-12` : loc.state?.month ?? currentBudgetMonth(m)));
   return (
     <div>
       <div className="page-head">
@@ -29,7 +31,10 @@ export default function Budget() {
           <h1>Budget</h1>
           <p className="sub">Baseline is the plan you started with, estimate is what you expect now. Closed lines have nothing left to pay.</p>
         </div>
-        <Seg value={view} onChange={setView} options={[['month', 'Month'], ['year', 'Year']]} ariaLabel="View" />
+        <div className="actions">
+          {!ARCHIVE_YEAR && <Link className="btn" to="/planning">Planning</Link>}
+          {!ARCHIVE_YEAR && month<=currentBudgetMonth(m) && view==='month' && <Link className="btn" to="/review" state={{month}}>Review month</Link>}
+          <Seg value={view} onChange={setView} options={[['month', 'Month'], ['year', 'Year']]} ariaLabel="View" /></div>
       </div>
       {view === 'month' && (closedSummary(m, month) || (ARCHIVE_YEAR && Number(month.slice(0, 4)) !== ARCHIVE_YEAR)) ? (
         <ClosedMonth m={m} month={month} setMonth={setMonth} />
@@ -306,11 +311,11 @@ function MonthView({ m, month, setMonth }: { m: Model; month: string; setMonth: 
               <span className="bgroup-sub">Income minus costs</span>
               <span className="bgroup-figs">
                 <span title="Income minus costs, per line: closed = actual, open = the larger of estimate and actual">
-                  <small>Expected</small>
+                  <small>Expected net flow</small>
                   <b><Money v={balance.expected} tone /></b>
                 </span>
                 <span title="Received minus spent so far">
-                  <small>Actual</small>
+                  <small>Net flow so far</small>
                   <b><Money v={balance.actual} tone /></b>
                 </span>
                 <span className="emph" title="Current accounts and cash, plus income still to come, minus what is still open — the same as Free at month end above">
@@ -336,7 +341,7 @@ function MonthView({ m, month, setMonth }: { m: Model; month: string; setMonth: 
                 <span className="bgroup-title">
                   <GroupDot /> Not in the budget
                 </span>
-                <span className="bgroup-sub">Everyday categories with spending this month but no budget line</span>
+                <span className="bgroup-sub">Everyday spending without a matching monthly or weekly line</span>
               </div>
               <div className="table-wrap">
                 <table className="t bt">
@@ -352,7 +357,7 @@ function MonthView({ m, month, setMonth }: { m: Model; month: string; setMonth: 
                             </div>
                           </td>
                           <td className="r" style={{ width: 150 }}>
-                            <DrillMoney v={u.actual} f={{ title: `${c?.name} · ${monthLabel(month)}`, from: month, categoryIds: [u.categoryId] }} />
+                            <DrillMoney v={u.actual} f={{ title: `${c?.name} · ${monthLabel(month)}`, from: month, excludeWeeks: u.excludeWeeks, categoryIds: [u.categoryId] }} />
                           </td>
                           <td className="r" style={{ width: 170 }}>
                             <button className="btn sm" onClick={() => setAdding({ month, categoryId: u.categoryId, estimate: u.actual, baseline: 0 })}>
@@ -612,7 +617,7 @@ function LineForm({ m, initial, onClose }: { m: Model; initial: Partial<BudgetLi
           <button className="btn" onClick={onClose}>Cancel</button>
           <button
             className="btn primary"
-            disabled={!categoryId}
+            disabled={!categoryId || (!!week && m.budgetLines.some(b => b.categoryId === categoryId && b.month === initial.month && b.week === week))}
             onClick={async () => {
               const line: BudgetLine = { id: uid(), month: initial.month!, categoryId: categoryId!, label: label || undefined, week, baseline: baseline || estimate, estimate: estimate || baseline, closed: false, sort: m.budgetLines.filter((b) => b.month === initial.month).length, updatedAt: '' };
               const changes: any[] = [{ table: 'budgetLines', put: line }];
@@ -639,7 +644,7 @@ function LineForm({ m, initial, onClose }: { m: Model; initial: Partial<BudgetLi
             {Array.from({ length: period(m, initial.month!).weeks }, (_, i) => i + 1).map((w) => {
               const r = weekRange(m, initial.month!, w);
               return (
-                <option key={w} value={w}>
+                <option key={w} value={w} disabled={m.budgetLines.some(b => b.categoryId === categoryId && b.month === initial.month && b.week === w)}>
                   Week {w} ({fmtDate(r.start)} – {fmtDate(r.end)})
                 </option>
               );

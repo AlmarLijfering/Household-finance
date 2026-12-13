@@ -1,3 +1,4 @@
+import { Link, useLocation } from 'react-router-dom';
 import { useMemo, useState } from 'react';
 import { useModel } from '../lib/useModel';
 import { monthlyEquivalent, occurrences, postRecurring, signedAmount, upcoming, draftFor, historyFor, isRecurringActive } from '../lib/calc/recurring';
@@ -9,7 +10,7 @@ import { addDays, addMonths, fmtDate, today, uid, sum, MONTHS, cx, daysBetween }
 import { currentBudgetMonth, periodEnd } from '../lib/calc/period';
 import { ListTools, useViewPref, type SortBy } from '../components/ListTools';
 import type { Frequency, Recurring, RecurringKind } from '../lib/types';
-import { otherAccount, type Model } from '../lib/calc/model';
+import { toBase, otherAccount, type Model } from '../lib/calc/model';
 
 const KIND_LABEL: Record<RecurringKind, string> = { bill: 'Bills', subscription: 'Subscriptions', income: 'Income', transfer: 'Transfers & savings' };
 export const FREQ: Record<Frequency, string> = { weekly: 'week', monthly: 'month', quarterly: 'quarter', yearly: 'year' };
@@ -19,14 +20,18 @@ export default function RecurringPage() {
   const toast = useToast();
   const [edit, setEdit] = useState<Recurring | 'new' | null>(null);
   const [detail, setDetail] = useState<string | null>(null);
-  const [tab, setTab] = useState<'list' | 'calendar'>('list');
+  const loc = useLocation();
+  const [tab, setTab] = useState<'list' | 'calendar' | 'week'>(loc.state?.due ? 'week' : 'list');
   const all = m.recurring.filter((r) => !r.scenarioId);
   const active = all.filter((r) => isRecurringActive(r, today()));
   const inactive = all.filter((r) => !isRecurringActive(r, today()));
   const subs = active.filter((r) => r.kind === 'subscription');
-  const monthlyOut = sum(active.filter((r) => r.kind !== 'income' && r.kind !== 'transfer').map(monthlyEquivalent));
-  const monthlyIn = sum(active.filter((r) => r.kind === 'income').map(monthlyEquivalent));
+  const converted = (r: Recurring, amount:number, date=today()) => toBase(m, amount, m.accountById.get(r.accountId)?.currency ?? m.settings.baseCurrency,date);
+  const monthly = (r: Recurring) => converted(r,monthlyEquivalent(r));
+  const monthlyOut = sum(active.filter((r) => r.kind !== 'income' && r.kind !== 'transfer').map(monthly));
+  const monthlyIn = sum(active.filter((r) => r.kind === 'income').map(monthly));
   const next30 = useMemo(() => upcoming(m, today(), addDays(today(), 30)), [m]);
+  const visibleDates = tab === 'week' ? next30.filter(u=>!u.overdue && u.date<=addDays(today(),7) && u.rec.kind!=='transfer' && u.amount<0) : next30;
   const lastOf = useMemo(() => {
     const map = new Map<string, { date: string; amount: number } | undefined>();
     for (const r of all) {
@@ -106,7 +111,8 @@ export default function RecurringPage() {
           <p className="sub">Recurring payments, subscriptions, salary and monthly transfers into your reserve funds. Click one to see its past payments.</p>
         </div>
         <div className="actions">
-          <Seg value={tab} onChange={setTab} options={[['list', 'List'], ['calendar', 'Next 30 days']]} />
+          <Link className="btn" to="/subscriptions">Subscription monitor</Link>
+          <Seg value={tab} onChange={setTab} options={[['list', 'List'], ['week', 'Due in 7 days'], ['calendar', 'Next 30 days']]} />
           <button className="btn primary" onClick={() => setEdit('new')}>
             <Icon name="plus" size={16} /> New
           </button>
@@ -123,18 +129,18 @@ export default function RecurringPage() {
         </div>
         <div>
           <div className="k-label">Subscriptions</div>
-          <div className="k-val"><Money v={sum(subs.map(monthlyEquivalent))} /></div>
-          <div className="small muted">{subs.length} active · <Money v={sum(subs.map(monthlyEquivalent)) * 12} /> a year</div>
+          <div className="k-val"><Money v={sum(subs.map(monthly))} /></div>
+          <div className="small muted">{subs.length} active · <Money v={sum(subs.map(monthly)) * 12} /> a year</div>
         </div>
         <div>
           <div className="k-label">Due in 30 days</div>
-          <div className="k-val"><Money v={sum(next30.filter((u) => u.amount < 0 && u.rec.kind !== 'transfer').map((u) => -u.amount))} /></div>
+          <div className="k-val"><Money v={sum(next30.filter((u) => u.amount < 0 && u.rec.kind !== 'transfer').map((u) => converted(u.rec,-u.amount,u.date)))} /></div>
         </div>
       </div>
 
-      {tab === 'calendar' ? (
+      {tab !== 'list' ? (
         <div className="list section" style={{ marginTop: 'var(--s5)' }}>
-          {next30.map((u) => (
+          {visibleDates.map((u) => (
             <div className="list-row" key={u.rec.id + u.date}>
               <div className="date-chip">
                 <b>{Number(u.date.slice(8, 10))}</b>
@@ -144,7 +150,7 @@ export default function RecurringPage() {
                 <div className="title">{u.rec.name}</div>
                 <div className="meta">{u.overdue ? 'Overdue · ' : ''}{m.accountById.get(u.rec.accountId)?.name}</div>
               </div>
-              <Money v={u.amount} tone={u.amount > 0} />
+              <Money v={u.amount} tone={u.amount > 0} cur={m.accountById.get(u.rec.accountId)?.currency} />
               {u.date === u.rec.nextDate ? (
                 <>
                   <button className="btn sm" onClick={() => pay(u.rec)}>{u.rec.kind === 'income' ? 'Received' : 'Paid'}</button>
@@ -153,7 +159,7 @@ export default function RecurringPage() {
               ) : null}
             </div>
           ))}
-          {!next30.length ? <div className="list-row muted">Nothing scheduled in the next 30 days.</div> : null}
+          {!visibleDates.length ? <div className="list-row muted">Nothing scheduled in this period.</div> : null}
         </div>
       ) : (
         <>
@@ -185,7 +191,7 @@ export default function RecurringPage() {
                 <div className="section-head">
                   <h2>{KIND_LABEL[k]}</h2>
                   <span className="hint">
-                    <Money v={sum(list.map(monthlyEquivalent))} /> per month
+                    <Money v={sum(list.map(monthly))} /> per month
                   </span>
                 </div>
                 <div className="list">
@@ -353,7 +359,7 @@ export function RecurringForm({ m, initial, onClose, scenarioId, defaults }: { m
           ) : null}
           <span className="spacer" />
           <button className="btn" onClick={onClose}>Cancel</button>
-          <button className="btn primary" disabled={!r.name || !r.amount || (r.kind === 'transfer' && (!toId || toId === r.accountId))} onClick={async () => { await put('recurring', r.kind === 'transfer' ? { ...r, toAccountId: toId } : r, initial ? 'Edit recurring' : 'Add recurring'); onClose(); }}>
+          <button className="btn primary" disabled={!r.name || !r.accountId || !r.nextDate || r.amount<=0 || (r.kind === 'transfer' && (!toId || toId === r.accountId))} onClick={async () => { await put('recurring', r.kind === 'transfer' ? { ...r, toAccountId: toId } : r, initial ? 'Edit recurring' : 'Add recurring'); onClose(); }}>
             Save
           </button>
         </>
@@ -408,6 +414,10 @@ export function RecurringForm({ m, initial, onClose, scenarioId, defaults }: { m
           <Field label="Payee" help="How it appears on your transactions; used to find past payments">
             <input className="input" value={r.payee ?? ''} onChange={(e) => set({ payee: e.target.value || undefined })} placeholder={r.name || 'e.g. Netflix'} />
           </Field>
+          {r.kind === 'subscription' && <>
+            <Field label="Renewal date"><input className="input" type="date" value={r.renewalDate ?? ''} onChange={e=>set({renewalDate:e.target.value || undefined})}/></Field>
+            <Field label="Cancel by"><input className="input" type="date" value={r.cancelBy ?? ''} onChange={e=>set({cancelBy:e.target.value || undefined})}/></Field>
+          </>}
           <Field label="Ends (optional)">
             <input className="input" type="date" value={r.endDate ?? ''} onChange={(e) => set({ endDate: e.target.value || undefined })} />
           </Field>

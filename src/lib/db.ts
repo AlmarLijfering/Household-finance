@@ -121,17 +121,20 @@ export async function commit(
   const at = nowIso();
   const device = deviceId();
   const names = Array.from(new Set(changes.map((c) => c.table)));
-  await db.transaction('rw', [...names.map((n) => table(n)), db.pending], async () => {
+  await db.transaction('rw', [...names.map((n) => table(n)), db.pending, db.kv], async () => {
+    let sequence = (await getKV<number>('op.sequence')) ?? 0;
     for (const c of changes) {
       if (c.put) {
         const rec = { ...c.put, updatedAt: at };
+        const existed = !!(await table(c.table).get(rec.id));
         await table(c.table).put(rec);
-        await db.pending.put({ opId: uid(), table: c.table, kind: 'put', key: rec.id, record: rec, at, device, label });
+        await db.pending.put({ opId: uid(), sequence: ++sequence, existed, table: c.table, kind: 'put', key: rec.id, record: rec, at, device, label });
       } else if (c.del) {
         await table(c.table).delete(c.del);
-        await db.pending.put({ opId: uid(), table: c.table, kind: 'delete', key: c.del, at, device, label });
+        await db.pending.put({ opId: uid(), sequence: ++sequence, table: c.table, kind: 'delete', key: c.del, at, device, label });
       }
     }
+    await setKV('op.sequence', sequence);
   });
 }
 
@@ -147,7 +150,9 @@ export async function setKV(key: string, value: unknown) {
 
 export async function exportSnapshot(revision: number, appliedOps: string[]): Promise<Snapshot> {
   const data = {} as Snapshot['data'];
-  for (const t of TABLES) (data as any)[t] = await table(t).toArray();
+  await db.transaction('r', TABLES.map(table), async () => {
+    for (const t of TABLES) (data as any)[t] = await table(t).toArray();
+  });
   return {
     format: 'pfm-snapshot',
     version: 1,

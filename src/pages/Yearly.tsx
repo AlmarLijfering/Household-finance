@@ -1,3 +1,4 @@
+import { Link, useLocation } from 'react-router-dom';
 import { ARCHIVE_YEAR } from '../lib/db';
 import { BillsBadge } from '../components/BillsBadge';
 import { useState } from 'react';
@@ -45,7 +46,8 @@ function categoryFor(m: Model, name: string, taken: Category[] = [], section?: s
 
 export default function Yearly() {
   const m = useModel();
-  const [year, setYear] = useState(Number(today().slice(0, 4)));
+  const loc = useLocation();
+  const [year, setYear] = useState<number>(loc.state?.year ?? Number(today().slice(0, 4)));
   const [edit, setEdit] = useState<YearlyItem | 'new' | null>(null);
   const [fundEdit, setFundEdit] = useState(false);
   const closedY = m.closedYears.find((c) => c.year === year);
@@ -80,6 +82,7 @@ export default function Yearly() {
           <p className="sub">Once-a-year costs paid from a reserve fund that you top up every month.</p>
         </div>
         <div className="actions">
+          <Link className="btn" to="/funding" state={{year}}>Plan contributions</Link>
           <div className="row">
             <button className="icon-btn" aria-label="Previous year" onClick={() => setYear(year - 1)}><Icon name="chevl" /></button>
             <h2>{year}</h2>

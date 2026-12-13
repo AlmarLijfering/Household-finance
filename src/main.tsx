@@ -3,6 +3,7 @@ import ReactDOM from 'react-dom/client';
 import { HashRouter } from 'react-router-dom';
 import App from './App';
 import './styles.css';
+import './planning.css';
 
 /**
  * After signing in, Microsoft sends the browser back with the result in the address

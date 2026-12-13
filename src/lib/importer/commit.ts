@@ -30,10 +30,26 @@ export function suggestAccountMap(plan: ImportPlan, m: Model): Record<string, st
 }
 
 /** Existing transactions keyed the same way as plan rows, for "already imported" detection. */
-export function existingKeys(m: Model): Set<string> {
-  const s = new Set<string>();
-  for (const t of m.transactions) if (t.sourceRef) s.add(`${t.sourceRef}|${t.amount}`);
-  return s;
+export function existingKeys(m: Model, mode: ImportPlan['mode'] = 'actuals'): Set<string> {
+  const rows = mode === 'plan' ? m.planned : m.transactions;
+  return new Set(rows.filter(t => t.sourceRef).map(t => `${t.sourceRef}|${t.amount}`));
+}
+
+// Older builds omitted planned source references. Consume matching rows once,
+// so two equal payments on separate workbook rows remain two distinct entries.
+export function priorRows(plan: ImportPlan, m: Model, mapping: CommitOptions['accountMap']) {
+  const keys = existingKeys(m, plan.mode);
+  const old = new Set(m.importBatches.filter(b => b.mode === 'plan' && !b.undone && b.fileName === plan.fileName).map(b => b.id));
+  const legacy = m.planned.filter(p => !p.sourceRef && p.importBatchId && old.has(p.importBatchId));
+  const result = new Set<string>();
+  for (const t of plan.transactions) {
+    if (keys.has(`${plan.fileName}:${t.sourceRef}|${t.amount}`)) result.add(t.key);
+    else if (plan.mode === 'plan') {
+      const i = legacy.findIndex(p => p.accountId === mapping[t.accountCode] && p.date === t.date && p.amount === t.amount && (p.memo || '') === (t.payee || ''));
+      if (i >= 0) { result.add(t.key); legacy.splice(i, 1); }
+    }
+  }
+  return result;
 }
 
 export function buildCommit(plan: ImportPlan, m: Model, o: CommitOptions): { changes: Change[]; batch: ImportBatch; counts: Record<string, number> } {
@@ -127,7 +143,7 @@ export function buildCommit(plan: ImportPlan, m: Model, o: CommitOptions): { cha
     }
 
   // transactions or planned entries
-  const seen = o.skipAlreadyImported ? existingKeys(m) : new Set<string>();
+  const seen = o.skipAlreadyImported ? priorRows(plan, m, o.accountMap) : new Set<string>();
   const pairOf = new Map<string, { other: string; transferId: string; categoryCode: string | null; side: 'out' | 'in' }>();
   for (const p of plan.transferPairs) {
     const id = uid();
@@ -140,7 +156,7 @@ export function buildCommit(plan: ImportPlan, m: Model, o: CommitOptions): { cha
     const accountId = accId.get(t.accountCode);
     if (!accountId) continue;
     const sourceRef = `${plan.fileName}:${t.sourceRef}`;
-    if (seen.has(`${sourceRef}|${t.amount}`)) {
+    if (seen.has(t.key)) {
       inc('skippedAlreadyImported');
       continue;
     }
@@ -166,7 +182,7 @@ export function buildCommit(plan: ImportPlan, m: Model, o: CommitOptions): { cha
       });
       inc(isPair ? 'transferSides' : 'transactions');
     } else {
-      const rec: PlannedEntry = { id: uid(), scenarioId: null, date: t.date, accountId, amount: t.amount, categoryId: cat(t.categoryCode), memo: t.payee || undefined, importBatchId: batchId, updatedAt: at };
+      const rec: PlannedEntry = { id: uid(), sourceRef, scenarioId: null, date: t.date, accountId, amount: t.amount, categoryId: cat(t.categoryCode), memo: t.payee || undefined, importBatchId: batchId, updatedAt: at };
       changes.push({ table: 'planned', put: rec });
       inc('plannedEntries');
     }
@@ -260,7 +276,21 @@ export function buildCommit(plan: ImportPlan, m: Model, o: CommitOptions): { cha
     }
   }
 
+  // Save the inverse of replacements with the batch, including through sync.
+  const replaced: NonNullable<ImportBatch['replaced']> = [];
+  const previous: NonNullable<ImportBatch['previous']> = [];
+  for (const {table, put, del} of changes) {
+    if (del && (table === 'budgetLines' || table === 'yearlyItems')) {
+      const row = m[table].find(x => x.id === del);
+      if (row) replaced.push(row);
+    }
+    if (put && (table === 'monthPlans' || table === 'yearlyFunds' || table === 'fxRates' || table === 'accounts')) {
+      const before = m[table].find(x => x.id === put.id);
+      if (table !== 'accounts' || before) previous.push({ table, key: put.id, before, after: put });
+    }
+  }
   const batch: ImportBatch = {
+    replaced, previous,
     id: batchId,
     fileName: plan.fileName,
     mode: plan.mode,
@@ -295,6 +325,20 @@ export function undoChanges(m: Model, batchId: string): Change[] {
   for (const t of m.yearlyItems) if (t.importBatchId === batchId) out.push({ table: 'yearlyItems', del: t.id });
   for (const t of m.recurring) if (t.importBatchId === batchId) out.push({ table: 'recurring', del: t.id });
   const b = m.importBatches.find((x) => x.id === batchId);
-  if (b) out.push({ table: 'importBatches', put: { ...b, undone: true } });
+  if (!b || b.undone) return [];
+  if (m.importBatches.some(later => !later.undone && later.replaced?.some(row => row.importBatchId === batchId)))
+    throw new Error('Undo the newer replacement import first.');
+  for (const row of b.replaced ?? []) {
+    const table = 'month' in row ? 'budgetLines' : 'yearlyItems';
+    out.push({ table, put: row });
+  }
+  // Restore metadata only if still at the imported value. Preserve later edits.
+  const value = (row: unknown) => JSON.stringify(row, (k,v) => k === 'updatedAt' ? undefined : v);
+  for (const p of b.previous ?? []) {
+    const now = m[p.table].find(r => r.id === p.key);
+    if (value(now) !== value(p.after)) continue;
+    out.push(p.before ? { table: p.table, put: p.before } : { table: p.table, del: p.key });
+  }
+  out.push({ table: 'importBatches', put: { ...b, replaced: undefined, previous: undefined, undone: true } });
   return out;
 }

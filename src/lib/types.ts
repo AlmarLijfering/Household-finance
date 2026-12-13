@@ -17,7 +17,8 @@ export interface Account {
   openingDate: ISODate;
   owner?: string;
   purpose?: string; // for reserve funds: what the money is set aside for
-  targetAmount?: number; // optional savings target, minor units
+  targetAmount?: number;
+  minimumBalance?: number; // cash calendar warning threshold, native currency // optional savings target, minor units
   statementBalance?: number; // last known bank balance (from "Actual Amount" in Excel)
   statementDate?: ISODate;
   archived?: boolean;
@@ -126,11 +127,15 @@ export interface Recurring {
   payee?: string;
   active: boolean;
   scenarioId?: ID | null; // null/undefined = part of the base plan
+  renewalDate?: ISODate;
+  cancelBy?: ISODate;
+  ignoredPriceTx?: ID;
   countsFor?: 'same' | 'next'; // 'next': money for the following budget month, e.g. a salary advance
   updatedAt: string;
 }
 
 export interface PlannedEntry {
+  sourceRef?: string;
   id: ID;
   scenarioId: ID | null; // null = base plan
   date: ISODate;
@@ -203,11 +208,23 @@ export interface ImportBatch {
   counts: Record<string, number>;
   totals: Record<string, number>;
   undone?: boolean;
+  replaced?: Array<BudgetLine | YearlyItem>;
+  previous?: Array<{ table: 'monthPlans' | 'fxRates' | 'yearlyFunds' | 'accounts'; key: string; before?: MonthPlan | FxRate | YearlyFund | Account; after: MonthPlan | FxRate | YearlyFund | Account }>;
   updatedAt: string;
 }
 
-/** Per-month figures for the "In current accounts and cash" row of the budget balance. */
+/** Projection saved in the shared household file for comparison. */
+export interface ReviewSnapshot {
+  approvedAt: string;
+  by: string;
+  projection: number;
+  components: Record<string, { name: string; value: number; to: string }>;
+  signature: string;
+}
+
 export interface MonthPlan {
+  review?: ReviewSnapshot;
+  comparison?: ReviewSnapshot;
   id: MonthKey;
   startDate?: ISODate; // own first day of this budget month (end = next month's start − 1)
   startBaseline?: number;
@@ -323,6 +340,8 @@ export interface TableTypes {
 // upload with an uncertain outcome never applies the same change twice.
 export interface Op {
   opId: ID;
+  sequence?: number;
+  existed?: boolean;
   table: TableName;
   kind: 'put' | 'delete';
   key: ID;

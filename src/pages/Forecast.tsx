@@ -1,3 +1,4 @@
+import { Link } from 'react-router-dom';
 import { useMemo, useState } from 'react';
 import { useModel } from '../lib/useModel';
 import { forecast, lowestPoint } from '../lib/calc/forecast';
@@ -39,7 +40,7 @@ export default function Forecast() {
           <h1>Forecast</h1>
           <p className="sub">Projected month-end balance from budgets, recurring items and planned one-offs.</p>
         </div>
-        <div className="actions">
+        <div className="actions"><Link to="/calendar" className="btn">Daily cash flow</Link>
           <Seg value={scope} onChange={setScope} options={[['spendable', 'Everyday money'], ['all', 'Including reserves']]} />
           <Seg value={months} onChange={setMonths} options={[['6', '6 mo'], ['12', '12 mo'], ['24', '24 mo']]} />
         </div>

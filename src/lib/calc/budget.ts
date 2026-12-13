@@ -30,7 +30,7 @@ export interface MonthBudget {
   sections: Array<{ name: string; kind: GroupKind; groupCode: string; lines: LineResult[] }>;
   groups: GroupResult[];
   /** spending without a budget line; `everyday` = the category is used on current accounts or cash */
-  unbudgeted: Array<{ categoryId: ID; actual: number; kind: GroupKind; everyday: boolean }>;
+  unbudgeted: Array<{ categoryId: ID; actual: number; kind: GroupKind; everyday: boolean; excludeWeeks?: number[] }>;
   totals: { income: GroupResult; costs: GroupResult };
   /** "In current accounts and cash" row: planned start figures and the money the month starts with. */
   start: MonthStart;
@@ -99,17 +99,17 @@ export function remainingOf(estimate: number, actual: number, closed: boolean) {
 
 const monthCache = new WeakMap<Model, Map<MonthKey, MonthBudget>>();
 
-export function computeMonth(m: Model, month: MonthKey, depth = 0): MonthBudget {
+export function computeMonth(m: Model, month: MonthKey): MonthBudget {
   let cache = monthCache.get(m);
   if (!cache) monthCache.set(m, (cache = new Map()));
   const hit = cache.get(month);
   if (hit) return hit;
-  const res = computeMonthRaw(m, month, depth);
+  const res = computeMonthRaw(m, month);
   cache.set(month, res);
   return res;
 }
 
-function computeMonthRaw(m: Model, month: MonthKey, depth: number): MonthBudget {
+function computeMonthRaw(m: Model, month: MonthKey): MonthBudget {
   const idx = actualsIndex(m, month);
   // a category that ended before this budget month starts is left out, even if a line exists
   const start0 = periodStart(m, month);
@@ -126,13 +126,14 @@ function computeMonthRaw(m: Model, month: MonthKey, depth: number): MonthBudget 
     const siblings = byCatLines.get(line.categoryId) ?? [];
     const weekCovered = new Set(siblings.filter((x) => x.week).map((x) => x.week));
     let rel: Line[];
-    if (line.week) rel = catLines.filter((l) => l.week === line.week);
+    if (line.week) rel = siblings.find(x => x.week === line.week) === line ? catLines.filter((l) => l.week === line.week) : [];
     else if (weekCovered.size) rel = catLines.filter((l) => !weekCovered.has(l.week));
     else rel = catLines;
     // When the same category has several non-week lines, the first one carries the actuals.
     if (!line.week && siblings.filter((x) => !x.week).indexOf(line) > 0) rel = [];
     const actual = s * sum(rel.map((l) => l.amount));
-    const carryIn = depth < 12 ? carryFor(m, line, month, depth) : 0;
+    // A category balance rolls forward once, even with multiple labels.
+    const carryIn = siblings.find(x=>!x.week) === line ? carryFor(m, line, month) : 0;
     const available = line.estimate + carryIn;
     return {
       line,
@@ -148,12 +149,15 @@ function computeMonthRaw(m: Model, month: MonthKey, depth: number): MonthBudget 
   // Spending in categories that have no budget line this month
   const unbudgeted: MonthBudget['unbudgeted'] = [];
   for (const [catId, ls] of idx) {
-    if (byCatLines.has(catId)) continue;
+    const allocated = byCatLines.get(catId) ?? [];
+    if (allocated.some(b => !b.week)) continue;
+    const excludeWeeks = allocated.map(b => b.week!);
+    const uncovered = ls.filter(l => !excludeWeeks.includes(l.week));
     const kind = kindOf(m, catId);
     if (!kind || kind === 'transfer' || kind === 'opening') continue;
-    const actual = signFor(kind) * sum(ls.map((l) => l.amount));
+    const actual = signFor(kind) * sum(uncovered.map((l) => l.amount));
     const cat = m.categoryById.get(catId);
-    if (actual !== 0) unbudgeted.push({ categoryId: catId, actual, kind, everyday: cat ? isEverydayCategory(m, cat) : true });
+    if (actual !== 0) unbudgeted.push({ categoryId: catId, excludeWeeks, actual, kind, everyday: cat ? isEverydayCategory(m, cat) : true });
   }
 
   // Sections in display order
@@ -193,7 +197,7 @@ function computeMonthRaw(m: Model, month: MonthKey, depth: number): MonthBudget 
     remaining: sum(gs.map((g) => g.remaining))
   });
   const income = agg(groups.filter((g) => g.kind === 'income'), 'Income', 'income');
-  const costs = agg(groups.filter((g) => g.kind !== 'income'), 'Costs', 'expense');
+  const costs = agg(groups.filter((g) => g.kind !== 'income' && g.code !== 'DIV'), 'Costs', 'expense');
 
   const plan = m.monthPlans.find((p) => p.id === month);
   const ms = monthStart(m, month);
@@ -209,7 +213,7 @@ function computeMonthRaw(m: Model, month: MonthKey, depth: number): MonthBudget 
   return { month, lines: results, sections, groups, unbudgeted, totals: { income, costs }, start, runway };
 }
 
-function carryFor(m: Model, line: BudgetLine, month: MonthKey, depth: number): number {
+function carryFor(m: Model, line: BudgetLine, month: MonthKey): number {
   const cat = m.categoryById.get(line.categoryId);
   const mode = cat?.rollover ?? 'none';
   if (mode === 'none' || line.week) return 0;
@@ -223,7 +227,7 @@ function carryFor(m: Model, line: BudgetLine, month: MonthKey, depth: number): n
     return 0;
   }
   if (!m.budgetLines.some((b) => b.month === prev && b.categoryId === line.categoryId)) return 0;
-  const pm = computeMonth(m, prev, depth + 1);
+  const pm = computeMonth(m, prev);
   const prevLines = pm.lines.filter((r) => r.line.categoryId === line.categoryId && !r.line.week);
   if (!prevLines.length) return 0;
   const left = sum(prevLines.map((r) => r.available - r.actual));

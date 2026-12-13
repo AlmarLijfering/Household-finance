@@ -73,12 +73,13 @@ export default function Transactions() {
   const minV = minAmt.trim() ? parseAmount(minAmt) : null;
   const maxV = maxAmt.trim() ? parseAmount(maxAmt) : null;
   const catSet = useMemo(() => categoriesFor(m, cat), [m, cat]);
-  const [month, setMonth] = useState('');
+  const loc = useLocation();
+  const [month, setMonth] = useState<string>(loc.state?.month ?? '');
   const [moreFilters, setMoreFilters] = useState(false);
   const [from, setFrom] = useState('');
   const [to, setTo] = useState('');
-  const loc = useLocation();
-  const [type, setType] = useState<'all' | 'in' | 'out' | 'transfer' | 'uncat' | 'earmark'>((loc.state as any)?.type === 'earmark' ? 'earmark' : 'all');
+
+  const [type, setType] = useState<'all' | 'in' | 'out' | 'transfer' | 'uncat' | 'earmark'>(loc.state?.type === 'earmark' ? 'earmark' : loc.state?.type === 'uncat' ? 'uncat' : 'all');
   const hints = useMemo(() => earmarkHints(m), [m]);
 
   const txs = useMemo(

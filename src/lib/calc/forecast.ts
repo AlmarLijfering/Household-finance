@@ -1,6 +1,7 @@
 import type { ID, MonthKey, Scenario } from '../types';
+import { annualSchedule } from './yearly';
 import { computeMonth } from './budget';
-import { isReserve, isSpendable, kindOf, toBase, monthBalance, categoryActiveOn, type Model } from './model';
+import { isReserve, isSpendable, kindOf, toBase, monthBalance, bookedInMonth, categoryActiveOn, type Model } from './model';
 import { occurrences, signedAmount } from './recurring';
 import { shiftMonth, sum, today } from '../util';
 import { currentBudgetMonth, monthOfDate, periodEnd, periodStart } from './period';
@@ -47,22 +48,29 @@ export function forecast(m: Model, opts: ForecastOptions, scenario: Scenario | n
     return opts.scope === 'spendable' ? isSpendable(a) : isSpendable(a) || isReserve(a);
   };
 
+  const annual = opts.scope === 'all' ? annualSchedule(m,today()) : undefined;
+  const posted = new Set(m.transactions.filter(t=>t.recurringId && t.billDue).map(t=>t.recurringId+'|'+t.billDue));
   let bal = startBal;
   const points: ForecastPoint[] = [];
   for (let i = 0; i < opts.months; i++) {
     const month = shiftMonth(start, i);
-    const template = budgetMonths.includes(month) ? month : [...budgetMonths].reverse().find((x) => x <= month) ?? budgetMonths[budgetMonths.length - 1];
+    const template = budgetMonths.includes(month) ? month : [...budgetMonths].reverse().find((x) => x <= month);
     let income = 0,
       costs = 0,
-      planned = 0;
+      planned = i ? bookedInMonth(m, a => inScope(a.id), month) : 0;
     const budgeted = new Set<ID>();
     if (template) {
       const mb = computeMonth(m, template);
+      const booked = new Map(computeMonth(m, month).unbudgeted.map(u => [u.categoryId, u.actual]));
       for (const r of mb.lines) {
         // a repeated template month must not bring back a category that has ended by now
         if (!categoryActiveOn(m.categoryById.get(r.line.categoryId), periodStart(m, month))) continue;
         budgeted.add(r.line.categoryId);
-        const amount = i === 0 && template === month ? r.remaining : r.line.closed && template === month ? 0 : r.available;
+        const category = m.categoryById.get(r.line.categoryId);
+        if (opts.scope === 'spendable' && category && m.groupById.get(category.groupId)?.code === 'DIV') continue;
+        const used = Math.max(0, booked.get(r.line.categoryId) ?? 0);
+        const amount = template === month ? r.remaining : Math.max(0, r.available - used);
+        booked.set(r.line.categoryId, Math.max(0, used - r.available));
         if (r.kind === 'income') income += amount;
         else if (r.kind === 'reservation') {
           if (opts.scope === 'spendable') costs += amount;
@@ -79,6 +87,7 @@ export function forecast(m: Model, opts: ForecastOptions, scenario: Scenario | n
       if (!occ.length) continue;
       const acc = m.accountById.get(rec.accountId);
       for (const d of occ) {
+        if (posted.has(rec.id+'|'+d) || annual?.covered.has(rec.id+'|'+d)) continue;
         const v = toBase(m, signedAmount(rec), acc?.currency ?? 'RON', d);
         if (rec.kind === 'transfer') {
           const fromIn = inScope(rec.accountId);
@@ -102,12 +111,11 @@ export function forecast(m: Model, opts: ForecastOptions, scenario: Scenario | n
       planned += toBase(m, p.amount, acc?.currency ?? 'RON', p.date);
     }
     // Yearly-fund items due this month are paid out of reserves
-    if (opts.scope === 'all') {
-      for (const y of m.yearlyItems) {
-        if (y.paid || monthOfDate(m, y.dueDate) !== month) continue;
-        if (i === 0 && y.dueDate < today()) continue;
+    if (annual) {
+      for (const {item: y, amount} of annual.dues) {
+        if (monthOfDate(m, y.dueDate) !== month) continue;
         if (y.categoryId && budgeted.has(y.categoryId)) continue;
-        costs += Math.max(0, y.estimated - (y.actualOverride ?? 0));
+        costs += amount;
       }
     }
     income = Math.round(income * incomeF);

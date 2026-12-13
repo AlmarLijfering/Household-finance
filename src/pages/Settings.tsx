@@ -5,10 +5,11 @@ import ImportPage from './Import';
 import Years from './Years';
 import { cx } from '../lib/util';
 import { useModel } from '../lib/useModel';
-import { put, commit, db, exportSnapshot, loadSnapshot } from '../lib/db';
+import { useLiveQuery } from 'dexie-react-hooks';
+import { put, db, exportSnapshot, getKV } from '../lib/db';
 import { AmountInput, Field, Icon, Modal, Money, Seg, useToast, Confirm } from '../components/ui';
 import { today, fmtDate } from '../lib/util';
-import type { Snapshot } from '../lib/types';
+import type { Op, Snapshot } from '../lib/types';
 import Categories from './Categories';
 import { MenuSettings } from '../components/MenuSettings';
 import { CHECK_OPTIONS, checkEvery, setCheckEvery, useSyncStatus, runSync } from '../lib/useSync';
@@ -352,8 +353,7 @@ function SyncSettings() {
                     const r = await S.readKeyring(loc);
                     if (!r) throw new Error('No keyring found in the household folder.');
                     const key = await unlock(r.ring, pass);
-                    await S.persistKey(key, r.ring);
-                    await db.pending.clear(); // joining: the household file is the source of truth
+                    await S.unlockExisting(key, r.ring);
                     await runSync();
                   }
                   setPass('');
@@ -410,7 +410,7 @@ function SyncSettings() {
             <div className="actions" style={{ marginTop: 8 }}>
               <button className="btn" onClick={() => setRotate('pass')}>Change passphrase</button>
               <button className="btn" onClick={() => setRotate('key')}>Rotate key</button>
-              <button className="btn ghost" onClick={async () => { await S.forgetKey(); setNeedsKey('unlock'); }}>Lock this device</button>
+              <button className="btn ghost" onClick={async () => { await S.forgetKey(); setNeedsKey('unlock'); }}>Lock sync</button>
             </div>
           </section>
 
@@ -455,7 +455,7 @@ function SyncSettings() {
         </Modal>
       ) : null}
       {rotate && loc ? <RotateDialog kind={rotate} loc={loc} onRecovery={setRecovery} onClose={() => setRotate(null)} /> : null}
-      {restore ? <Confirm title={`Restore ${restore}?`} body="The household data is replaced by this backup for both of you. Changes made after the backup are lost, but the current version stays available as the next daily backup." confirm="Restore backup" danger onClose={() => setRestore(null)} onYes={() => run('restore', async () => { await S.restoreBackup(restore); toast('Backup restored'); })} /> : null}
+      {restore ? <Confirm title={`Restore ${restore}?`} body="The household data is replaced by this backup for both of you. Newer records will be removed. A separate verified copy of the current OneDrive file is saved first." confirm="Restore backup" danger onClose={() => setRestore(null)} onYes={() => run('restore', async () => { await S.restoreBackup(restore); toast('Backup restored'); })} /> : null}
       {disc ? <Confirm title="Disconnect this device?" body="Sync stops on this device and the key is removed from it. Data on OneDrive is not touched, and data on this device stays until you erase it under Data." confirm="Disconnect" onClose={() => setDisc(false)} onYes={async () => { await S.disconnect(); }} /> : null}
     </div>
   );
@@ -587,9 +587,21 @@ function Household() {
 }
 
 // ------------------------------------------------------------------ data
+function downloadData(s: Snapshot | Op[], prefix = 'household-finance') {
+  const url = URL.createObjectURL(new Blob([JSON.stringify(s)], {type:'application/json'}));
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = `${prefix}-${today()}.json`;
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(url), 30000);
+}
+
 function DataSettings() {
+  const previous = useLiveQuery(() => getKV<Snapshot>('restore.previous'), []);
+  const rejected = useLiveQuery(() => getKV<Op[]>('closed.rejected'), []);
   const m = useModel();
   const toast = useToast();
+  const [restoreFile, setRestoreFile] = useState<Snapshot | null>(null);
   const [erase, setErase] = useState(false);
   return (
     <div className="stack">
@@ -601,13 +613,22 @@ function DataSettings() {
         </button>
       </section>
       <section className="panel">
+        {!!rejected?.length && <div className="notice">
+          <h3>Edits to closed years</h3>
+          <p>{rejected.length} changes were saved on this device when another household member closed a year. They were excluded from sync. Download the unencrypted details to check them before re-entering any corrections.</p>
+          <button className="btn sm" onClick={()=>downloadData(rejected,'closed-year-edits')}>Download edit details</button>
+        </div>}
         <h3>Backup copy (JSON)</h3>
         <p className="small muted" style={{ margin: '4px 0 8px' }}>Every record in the app’s own format, for restoring below. It is not encrypted — keep it somewhere private.</p>
-        <button className="btn" onClick={async () => { const s = await exportSnapshot(0, []); const url = URL.createObjectURL(new Blob([JSON.stringify(s)], { type: 'application/json' })); const a = document.createElement('a'); a.href = url; a.download = `household-finance-${today()}.json`; a.click(); }}>
+        <button className="btn" onClick={async () => downloadData(await exportSnapshot(0, []))}>
           <Icon name="download" size={16} /> Download data
         </button>
       </section>
       <section className="panel">
+        {previous && <div className="notice">
+          <p>Data before the last local restore on {new Date(previous.savedAt).toLocaleString('en-GB')} · {previous.data.transactions.length} transactions</p>
+          <button className="btn sm" onClick={()=>downloadData(previous,'before-restore')}>Download previous data</button>
+        </div>}
         <h3>Restore from an exported copy</h3>
         <p className="small muted" style={{ margin: '4px 0 8px' }}>Replaces everything on this device. With sync on, the restored data is uploaded as the new household version.</p>
         <label className="btn">
@@ -615,12 +636,12 @@ function DataSettings() {
           <input type="file" accept=".json" hidden onChange={async (e) => {
             const f = e.target.files?.[0];
             if (!f) return;
-            const snap = JSON.parse(await f.text()) as Snapshot;
-            if (snap.format !== 'pfm-snapshot') return toast('That file is not a Household Finance export');
-            await loadSnapshot(snap);
-            const ops = Object.entries(snap.data).flatMap(([t, rows]) => (rows as any[]).map((r) => ({ table: t as any, put: r })));
-            await commit(ops, 'Restore export');
-            toast('Data restored');
+            e.target.value = '';
+            try {
+              const snap = JSON.parse(await f.text()) as Snapshot;
+              S.validateSnapshot(snap);
+              setRestoreFile(snap);
+            } catch (err) { toast(String(err)); }
           }} />
         </label>
       </section>
@@ -631,6 +652,12 @@ function DataSettings() {
         </p>
         <button className="btn danger" onClick={() => setErase(true)}>Erase data on this device</button>
       </section>
+      {restoreFile && <Confirm title="Replace household data?" danger confirm="Replace data"
+        body={`Replace ${m.transactions.length} transactions with ${restoreFile.data.transactions.length} from this file, including its budgets and other records? This affects both users if connected. A local restore replaces all edits and keeps one downloadable copy of the previous data.`}
+        onClose={() => setRestoreFile(null)} onYes={async () => {
+          try { await S.restoreExport(restoreFile); toast('Data restored'); }
+          catch (err) { toast(String(err)); }
+        }} />}
       {erase ? <Confirm title="Erase all data on this device?" body="Unsynced changes are lost. Data on OneDrive is not touched." confirm="Erase" danger onClose={() => setErase(false)} onYes={async () => { await db.delete(); localStorage.clear(); location.reload(); }} /> : null}
     </div>
   );

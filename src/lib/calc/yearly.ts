@@ -1,6 +1,7 @@
 import type { YearlyItem, Transaction } from '../types';
 import { accountBalance, lines, toBase, type Model, type Line } from './model';
-import { currentMonth, sum } from '../util';
+import { sum } from '../util';
+import { occurrences } from './recurring';
 
 export interface YearlyRow {
   item: YearlyItem;
@@ -38,7 +39,7 @@ export function yearlyPlan(m: Model, year: number, todayIso: string) {
     const actual = linked.length ? -sum(linked.map((l) => l.amount)) : typed ?? 0;
     const estimated = sum(group.map((g) => g.estimated));
     const paid = group.every((g) => g.paid);
-    const remainder = paid ? 0 : Math.max(0, estimated - actual);
+    const remainder = sum(allocateYearly(group, linked.length ? actual : null).map(d => d.amount));
     const soon = new Date(todayIso);
     soon.setDate(soon.getDate() + 30);
     const status: YearlyRow['status'] = paid
@@ -51,8 +52,8 @@ export function yearlyPlan(m: Model, year: number, todayIso: string) {
     return { item, items: group, estimated, paid, linked, source, actual, remainder, status };
   });
   const acc = fund?.accountId ? m.accountById.get(fund.accountId) : undefined;
-  const fundBalance = acc ? toBase(m, accountBalance(m, acc.id), acc.currency, todayIso) : 0;
-  const cm = currentMonth();
+  const fundBalance = acc ? toBase(m, accountBalance(m, acc.id, todayIso), acc.currency, todayIso) : 0;
+  const cm = todayIso.slice(0, 7);
   const monthsLeft = cm.startsWith(String(year)) ? 12 - Number(cm.slice(5, 7)) : cm < `${year}-01` ? 12 : 0;
   const contributions = (fund?.monthlyContribution ?? 0) * monthsLeft;
   const totalRemaining = sum(rows.map((r) => r.remainder));
@@ -131,4 +132,49 @@ export function yearlyView(m: Model, rows: YearlyRow[], opts: { sort: 'date' | '
   }
   const subs = Array.from(new Set(shown.map((r) => yearlySub(m, r.item)))).sort((a, b) => (a === '' ? 1 : b === '' ? -1 : a.localeCompare(b)));
   return subs.map((sub) => ({ sub, rows: shown.filter((r) => yearlySub(m, r.item) === sub).sort(byDate) }));
+}
+
+
+// An explicit paid flag settles that item. Linked category payments cover
+// settled items first, then the earliest open due dates. Never spend a payment twice.
+function allocateYearly(group: YearlyItem[], actual: number | null) {
+  let credit = (actual ?? 0) - sum(group.filter(y => y.paid).map(y => y.estimated));
+  return group.filter(y => !y.paid).map(item => {
+    const paid = actual == null ? item.actualOverride ?? 0 : Math.max(0, Math.min(credit, item.estimated));
+    credit -= paid;
+    return { item, amount: Math.max(0, item.estimated - paid) };
+  });
+}
+export function annualDues(m: Model, year: number, asOf: string) {
+  const plan = yearlyPlan(m, year, asOf);
+  return plan.rows.flatMap(row => allocateYearly(row.items, row.linked.length ? row.actual : null))
+    .filter(x => x.amount > 0).sort((a,b) => a.item.dueDate.localeCompare(b.item.dueDate));
+}
+
+const scheduleCache = new WeakMap<Model, { asOf:string; dues:ReturnType<typeof annualDues>; covered:Set<string> }>();
+
+/** One liability may appear as both an annual estimate and a scheduled bill.
+ * A matching fund, date, category and amount (or name) identify the same charge.
+ * The annual row carries the outstanding portion, even after a partial payment.
+ */
+export function annualSchedule(m:Model,asOf:string) {
+  const cached = scheduleCache.get(m);
+  if (cached?.asOf===asOf) return cached;
+  const covered = new Set<string>();
+  const dues = [...new Set(m.yearlyItems.map(y=>y.year))].flatMap(year=>annualDues(m,year,asOf));
+  for (const item of m.yearlyItems) {
+    if (!item.categoryId) continue;
+    const accountId=m.yearlyFunds.find(f=>f.year===item.year)?.accountId;
+    if (!accountId) continue;
+    const account=m.accountById.get(accountId);
+    const match=m.recurring.find(r=>r.active && !r.scenarioId && r.accountId===accountId &&
+      r.categoryId===item.categoryId && (r.kind==='bill'||r.kind==='subscription') &&
+      !covered.has(r.id+'|'+item.dueDate) &&
+      (r.name===item.name || toBase(m,r.amount,account?.currency ?? m.settings.baseCurrency,item.dueDate)===item.estimated) &&
+      occurrences(r,item.dueDate,item.dueDate).length>0);
+    if (match) covered.add(match.id+'|'+item.dueDate);
+  }
+  const result={asOf,dues,covered};
+  scheduleCache.set(m,result);
+  return result;
 }

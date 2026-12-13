@@ -2,7 +2,7 @@ import { describe, it, expect } from 'vitest';
 import { existsSync, readFileSync } from 'node:fs';
 import { readWorkbook } from '../src/lib/importer/workbook';
 import { parseWorkbook } from '../src/lib/importer/parse';
-import { buildCommit, suggestAccountMap } from '../src/lib/importer/commit';
+import { buildCommit, suggestAccountMap, undoChanges } from '../src/lib/importer/commit';
 import { buildModel, DEFAULT_SETTINGS, accountBalance } from '../src/lib/calc/model';
 import { computeMonth } from '../src/lib/calc/budget';
 import { cashFlow } from '../src/lib/calc/reports';
@@ -89,5 +89,14 @@ describe.runIf(existsSync(f2027))('2027 workbook (future plan)', () => {
     expect(m.yearlyItems.filter((y) => y.year === 2027).length).toBe(29); // the workbook's total row is not an item
     expect(m.yearlyItems.some((y) => /^total$/i.test(y.name))).toBe(false);
     expect(m.yearlyFunds[0].monthlyContribution).toBe(237500);
+    const original = m;
+    const second = buildCommit(plan, m, { accountMap: suggestAccountMap(plan, m), includeBudgets: true, includeYearly: true, includeFx: true, includeSubscriptions: false, skipAlreadyImported: true });
+    m = apply(m, second.changes);
+    expect(m.planned).toHaveLength(5);
+    expect(m.planned).toEqual(original.planned);
+    m = apply(m, undoChanges(m, second.batch.id));
+    expect(m.planned).toEqual(original.planned);
+    expect(m.budgetLines).toEqual(original.budgetLines);
+    expect(m.yearlyItems).toEqual(original.yearlyItems);
   }, 60000);
 });

@@ -5,6 +5,10 @@ import { ModelCtx, useLiveModel } from './lib/useModel';
 import { useAutoSync, useSyncStatus, runSync } from './lib/useSync';
 import { TxEditor, type TxDraft } from './components/TxEditor';
 import Dashboard from './pages/Dashboard';
+import CashCalendar from './pages/CashCalendar';
+import HouseholdReview from './pages/HouseholdReview';
+import Subscriptions from './pages/Subscriptions';
+import Funding from './pages/Funding';
 import Accounts from './pages/Accounts';
 import Register from './pages/Register';
 import Transactions from './pages/Transactions';
@@ -185,6 +189,11 @@ function Shell({ children }: { children: ReactNode }) {
             <button className="btn sm" onClick={backToLive}>Back to live data</button>
           </div>
         ) : null}
+        {!ARCHIVE_YEAR && s0.state.location && (pending > 0 || s0.phase !== 'idle' || s0.conflicts.length > 0) ?
+          <NavLink className="hf-sync" to="/settings/sync">
+            <Icon name="cloud" size={16}/> {pending ? `Saved here · ${pending} changes waiting` : ''} {s0.phase !== 'idle' ? s0.message : ''}
+            {s0.conflicts.length ? ` · ${s0.conflicts.length} conflicts` : ''}
+          </NavLink> : null}
         {children}
       </main>
       <SignInGate pending={pending} />
@@ -238,6 +247,11 @@ export default function App() {
             <Shell>
               <Routes>
                 <Route path="/" element={<Dashboard />} />
+                <Route path="/planning" element={<Dashboard planning />} />
+                <Route path="/calendar" element={<CashCalendar />} />
+                <Route path="/review" element={<HouseholdReview />} />
+                <Route path="/funding" element={<Funding />} />
+                <Route path="/subscriptions" element={<Subscriptions />} />
                 <Route path="/accounts" element={<Accounts />} />
                 <Route path="/accounts/:id" element={<Register />} />
                 <Route path="/transactions" element={<Transactions />} />
@@ -264,5 +278,3 @@ export default function App() {
     </ToastProvider>
   );
 }
-
-

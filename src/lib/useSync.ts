@@ -11,7 +11,7 @@ function getSnap() {
   return snapshotCache;
 }
 export function useSyncStatus() {
-  return useSyncExternalStore(subscribe as any, getSnap);
+  return useSyncExternalStore(subscribe as any, getSnap, getSnap);
 }
 export const runSync = () => syncNow({ publish: publishReports });
 

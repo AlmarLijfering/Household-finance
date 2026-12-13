@@ -1,32 +1,21 @@
 import type { ISODate, Recurring, Transaction } from '../types';
 import { addDays, addMonths, nowIso, uid, shiftMonth, daysBetween } from '../util';
-import { monthOfDate, periodEnd, periodStart, txMonth } from './period';
+import { monthOfDate, periodEnd, periodStart } from './period';
 import type { Model } from './model';
 
 export function nextOccurrence(r: Recurring, from: ISODate): ISODate {
-  const n = Math.max(1, r.interval || 1);
-  switch (r.frequency) {
-    case 'weekly':
-      return addDays(from, 7 * n);
-    case 'monthly':
-      return addMonths(from, n);
-    case 'quarterly':
-      return addMonths(from, 3 * n);
-    case 'yearly':
-      return addMonths(from, 12 * n);
-  }
+  return nthDate({...r,nextDate:from},1);
 }
 
 /** All occurrence dates between from and to (inclusive), starting at nextDate. */
 export function occurrences(r: Recurring, from: ISODate, to: ISODate, limit = 400): ISODate[] {
   const out: ISODate[] = [];
   if (!r.active) return out;
-  let d = r.nextDate;
-  let i = 0;
-  while (d <= to && i++ < limit) {
+  for (let i = 0; i < limit; i++) {
+    const d = nthDate(r, i);
+    if (d > to) break;
     if (r.endDate && d > r.endDate) break;
     if (d >= from) out.push(d);
-    d = nextOccurrence(r, d);
   }
   return out;
 }
@@ -44,12 +33,13 @@ export interface Upcoming {
 
 export function upcoming(m: Model, from: ISODate, to: ISODate, includeOverdue = true): Upcoming[] {
   const out: Upcoming[] = [];
+  const paid = new Set(m.transactions.filter(t=>t.recurringId && t.billDue).map(t=>t.recurringId+'|'+t.billDue));
   for (const r of m.recurring) {
-    if (!r.active || r.scenarioId) continue;
+    if (!r.active || r.scenarioId || (r.endDate && r.nextDate > r.endDate)) continue;
     if (includeOverdue && r.nextDate < from) out.push({ rec: r, date: r.nextDate, amount: signedAmount(r), overdue: true });
     for (const d of occurrences(r, from, to)) out.push({ rec: r, date: d, amount: signedAmount(r), overdue: false });
   }
-  return out.sort((a, b) => a.date.localeCompare(b.date) || a.rec.name.localeCompare(b.rec.name));
+  return out.filter(u=>!paid.has(u.rec.id+'|'+u.date)).sort((a, b) => a.date.localeCompare(b.date) || a.rec.name.localeCompare(b.rec.name));
 }
 
 /** Transactions to record when a recurring item is paid, plus the advanced schedule. */
@@ -98,7 +88,7 @@ export function monthlyEquivalent(r: Recurring): number {
 /** Prefilled transaction for paying/receiving a recurring item; the user can adjust it before saving. */
 export function draftFor(r: Recurring, todayIso: ISODate) {
   return {
-    recurringId: r.id, billDue: r.nextDate,
+    recurringId: r.id, dueDate: r.nextDate, billDue: r.nextDate,
     kind: (r.kind === 'income' ? 'income' : r.kind === 'transfer' ? 'transfer' : 'expense') as 'income' | 'expense' | 'transfer',
     accountId: r.accountId,
     toAccountId: r.toAccountId,
@@ -124,7 +114,7 @@ export function historyFor(txs: Transaction[], r: Recurring): Transaction[] {
   const key = normName(r.payee || r.name);
   return txs
     .filter((t) => {
-      if (t.recurringId === r.id) return true;
+      if (t.recurringId) return t.recurringId === r.id;
       if (!key || normName(t.payee) !== key) return false;
       if (t.transferId && t.amount > 0) return false;
       return true;
@@ -135,16 +125,17 @@ export function historyFor(txs: Transaction[], r: Recurring): Transaction[] {
 /** The k-th date of the schedule counted from the next date (k < 0 = earlier ones), without drifting. */
 function nthDate(r: Recurring, k: number): ISODate {
   const n = Math.max(1, r.interval || 1);
-  switch (r.frequency) {
-    case 'weekly':
-      return addDays(r.nextDate, 7 * n * k);
-    case 'monthly':
-      return addMonths(r.nextDate, n * k);
-    case 'quarterly':
-      return addMonths(r.nextDate, 3 * n * k);
-    case 'yearly':
-      return addMonths(r.nextDate, 12 * n * k);
-  }
+  if (r.frequency==='weekly') return addDays(r.nextDate,7*n*k);
+  const step = r.frequency==='monthly' ? 1 : r.frequency==='quarterly' ? 3 : 12;
+  const shifted = addMonths(r.nextDate,step*n*k);
+  // Preserve a 29th/30th/31st that was clamped by the previous short month.
+  if (!k || !r.startDate) return shifted;
+  const anchor = r.startDate.slice(8);
+  const thisLast = addDays(addMonths(r.nextDate.slice(0,7)+'-01',1),-1);
+  if (r.nextDate!==thisLast || anchor <= r.nextDate.slice(8)) return shifted;
+  const nextLast = addDays(addMonths(shifted.slice(0,7)+'-01',1),-1);
+  const intended = shifted.slice(0,8)+anchor;
+  return intended > nextLast ? nextLast : intended;
 }
 
 /** Half the time between two bills, in days: how far a payment can be from its bill date. */
@@ -220,4 +211,21 @@ export function billsInPeriod(m: Model, categoryId: string, period: { month: str
     out.push({ rec: r, due, month: due ? budgetMonthOf(m, r, due) : paid ? forMonth(paid) : null, paid });
   }
   return out.sort((a, b) => (a.due ?? a.paid?.date ?? '').localeCompare(b.due ?? b.paid?.date ?? '') || a.rec.name.localeCompare(b.rec.name));
+}
+
+
+/** Apply budget allocation to transaction rows only. A later payment made
+ * early must not erase the still-unpaid intervening occurrences. */
+export function prepareBooking(m:Model, transactions:Transaction[], month:string, confirmed:boolean,
+  rec?:Recurring, due = rec?.nextDate) {
+  for (const t of transactions) {
+    t.budgetMonth = month && month !== monthOfDate(m,t.date) ? month : undefined;
+    if (confirmed && !t.budgetMonth) t.monthConfirmed=true;
+    if (t.budgetMonth) t.monthConfirmed=undefined;
+  }
+  if (!rec || !due || due !== rec.nextDate) return;
+  const paid = new Set(m.transactions.filter(t=>t.recurringId===rec.id).map(t=>t.billDue));
+  let nextDate=nextOccurrence(rec,due);
+  while (paid.has(nextDate)) nextDate=nextOccurrence(rec,nextDate);
+  return {...rec,nextDate};
 }

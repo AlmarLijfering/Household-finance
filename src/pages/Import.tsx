@@ -3,7 +3,7 @@ import { Link } from 'react-router-dom';
 import { useModel } from '../lib/useModel';
 import { readWorkbook, type WorkbookData } from '../lib/importer/workbook';
 import { parseWorkbook, planSummary, type ImportPlan } from '../lib/importer/parse';
-import { buildCommit, suggestAccountMap, undoChanges, existingKeys } from '../lib/importer/commit';
+import { buildCommit, suggestAccountMap, undoChanges, priorRows } from '../lib/importer/commit';
 import { commit } from '../lib/db';
 import { Field, Icon, Money, Seg, useToast, Confirm } from '../components/ui';
 import { cx, fmtDate } from '../lib/util';
@@ -36,9 +36,8 @@ export default function ImportPage() {
   const accountMap = useMemo(() => (plan ? { ...suggestAccountMap(plan, m), ...accMap } : {}), [plan, m, accMap]);
   const already = useMemo(() => {
     if (!plan) return 0;
-    const keys = existingKeys(m);
-    return plan.transactions.filter((t) => keys.has(`${plan.fileName}:${t.sourceRef}|${t.amount}`)).length;
-  }, [plan, m]);
+    return priorRows(plan, m, accountMap).size;
+  }, [plan, m, accountMap]);
 
   async function pick(file: File) {
     setLoading(true);
@@ -310,11 +309,11 @@ export default function ImportPage() {
       {undo ? (
         <Confirm
           title="Undo this import?"
-          body="Every transaction, planned entry, budget line, yearly item and subscription created by this import is removed. Accounts and categories it created stay, so you can delete them by hand if you want."
+          body="Records created by this import are removed, including later edits to them. Replaced budgets and yearly items are restored for imports made with this version. Accounts and categories it created stay, so you can delete them by hand if you want."
           confirm="Undo import"
           danger
           onClose={() => setUndo(null)}
-          onYes={async () => { await commit(undoChanges(m, undo), 'Undo import'); setDone(null); toast('Import undone'); }}
+          onYes={async () => { try { await commit(undoChanges(m, undo), 'Undo import'); setDone(null); toast('Import undone'); } catch (e) { toast(String(e)); } }}
         />
       ) : null}
     </div>

@@ -6,7 +6,7 @@ import { nowIso, today, uid, fmtMoney, sum, addDays, fmtDate, daysBetween } from
 import { AmountInput, Field, Icon, Modal, Seg, useToast, Money } from './ui';
 import { categoryAllowed, categoryActiveOn, moveTarget, otherAccount, type Model } from '../lib/calc/model';
 import { CategoryForm } from './CategoryForm';
-import { nextOccurrence, draftFor, isRecurringActive, signedAmount } from '../lib/calc/recurring';
+import { prepareBooking, budgetMonthOf, draftFor, isRecurringActive, signedAmount } from '../lib/calc/recurring';
 import { BudgetDatePicker } from './BudgetDatePicker';
 import { lastBookableMonth, monthOfDate } from '../lib/calc/period';
 import { isClosedMonth } from '../lib/calc/yearclose';
@@ -173,7 +173,7 @@ export function TxEditor({ draft, onClose, onReplace }: { draft: TxDraft; onClos
   const [memo, setMemo] = useState(existing?.memo ?? draft.memo ?? '');
   // bills/income meant for next month (e.g. a salary advance) start out counted for the next budget month
   const [budgetMonth, setBudgetMonth] = useState<string>(
-    (outSide ?? existing)?.budgetMonth ?? draft.budgetMonth ?? (!existing && rec?.countsFor === 'next' ? shiftMonth(monthOfDate(m, draft.date ?? today()), 1) : '')
+    (outSide ?? existing)?.budgetMonth ?? draft.budgetMonth ?? (!existing && rec?.countsFor === 'next' ? budgetMonthOf(m, rec, draft.dueDate ?? rec.nextDate) : '')
   );
   const [monthTouched, setMonthTouched] = useState(false);
   const [categoryId, setCategoryId] = useState<ID | null>((outSide ?? existing)?.categoryId ?? draft.categoryId ?? null);
@@ -264,19 +264,11 @@ export function TxEditor({ draft, onClose, onReplace }: { draft: TxDraft; onClos
           c.put.recurringId = rec.id;
           c.put.billDue = draft.dueDate ?? rec.nextDate;
         }
-    // the schedule moves on only when this pays its current (or a later) due date, not an older one
-    const due = draft.dueDate ?? rec?.nextDate;
-    const advance = !!rec && !existing && !!due && due >= rec.nextDate;
-    if (rec && advance) changes.push({ table: 'recurring', put: { ...rec, nextDate: nextOccurrence(rec, due!) } });
-    for (const c of changes)
-      if (c.put) {
-        c.put.budgetMonth = budgetMonth && budgetMonth !== monthOfDate(m, c.put.date) ? budgetMonth : undefined;
-        // choosing the date's own month on purpose means: checked, no earmark warning
-        if (monthTouched && !c.put.budgetMonth) c.put.monthConfirmed = true;
-        if (c.put.budgetMonth) c.put.monthConfirmed = undefined;
-      }
+    const updated = prepareBooking(m, changes.flatMap(c=>c.table==='transactions' && c.put ? [c.put] : []),
+      budgetMonth, monthTouched, existing ? undefined : rec, draft.dueDate);
+    if (updated) changes.push({table:'recurring',put:updated});
     await commit(changes, existing ? 'Edit transaction' : rec ? `Paid ${rec.name}` : 'Add transaction');
-    toast(existing ? 'Transaction saved' : rec ? (advance ? `${rec.name} recorded — next due ${fmtDate(nextOccurrence(rec, due!))}` : `${rec.name} recorded`) : 'Transaction added');
+    toast(existing ? 'Transaction saved' : rec ? (updated ? `${rec.name} recorded — next due ${fmtDate(updated.nextDate)}` : `${rec.name} recorded`) : 'Transaction added');
     onClose();
   }
 
@@ -305,7 +297,7 @@ export function TxEditor({ draft, onClose, onReplace }: { draft: TxDraft; onClos
           <button className="btn" onClick={onClose}>
             Cancel
           </button>
-          <button className="btn primary" disabled={!valid || billMode} onClick={save}>
+          <button className="btn primary" disabled={!valid || billMode} onClick={()=>save().catch(e=>toast(String(e)))}>
             {existing ? 'Save changes' : rec ? (rec.kind === 'income' ? 'Record income' : 'Record payment') : 'Add transaction'}
           </button>
         </>
