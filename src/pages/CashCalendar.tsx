@@ -2,7 +2,8 @@ import { useMemo, useState } from 'react';
 import { Link, useLocation } from 'react-router-dom';
 import { useModel } from '../lib/useModel';
 import { cashCalendar } from '../lib/calc/planning';
-import { AmountInput, Field, Money, useToast } from '../components/ui';
+import { AmountInput, Field, Money, Seg, useToast } from '../components/ui';
+import { BalanceChart } from '../components/charts';
 import { put, ARCHIVE_YEAR } from '../lib/db';
 import { fmtDate, parseISO, today, MONTHS } from '../lib/util';
 import { isSpendable } from '../lib/calc/model';
@@ -27,7 +28,10 @@ export default function CashCalendar() {
   const loc = useLocation();
   const [accountId, setAccount] = useState<string>(loc.state?.accountId ?? '');
   const [picked, setPicked] = useState('');
-  const [list, setList] = useState(false);
+  const [view, setView] = useState<'calendar'|'graph'|'list'>(()=>{
+    const v = typeof localStorage === 'undefined' ? null : localStorage.getItem('pfm.cashView'); return v==='graph'||v==='list' ? v : 'calendar';
+  });
+  const pickView = (v: 'calendar'|'graph'|'list') => { setView(v); localStorage.setItem('pfm.cashView',v); };
   const start = today();
   const c = useMemo(()=>cashCalendar(m,accountId,start),[m,accountId,start]);
   const account = m.accountById.get(accountId);
@@ -40,7 +44,7 @@ export default function CashCalendar() {
     <div className="page-head"><div><h1>Daily cash flow</h1>
       <p className="sub">35 days · {fmtDate(start)} – {fmtDate(c.rows[34].date,true)} · balances in {base}</p></div>
       <div className="actions"><Link to="/" className="btn ghost">Everyday</Link>
-        <button className="btn" onClick={()=>setList(!list)}>{list?'Calendar':'Daily list'}</button>
+        <Seg ariaLabel="View" value={view} onChange={pickView} options={[['calendar','Calendar'],['graph','Graph'],['list','Daily list']]}/>
       </div>
     </div>
     <div className="hf-flex">
@@ -55,8 +59,8 @@ export default function CashCalendar() {
     </div>
     <div className="hf-stats">
       <div><small>Today’s balance</small><strong><Money v={c.opening}/></strong>Includes today’s bookings</div>
-      <div><small>{c.payday?'Lowest before income':'Lowest in 35 days'}</small><strong><Money v={c.low.balance}/></strong>
-        {fmtDate(c.low.date)} · {c.payday?'income '+fmtDate(c.payday):'no income scheduled'}</div>
+      <div><small>Lowest in 35 days</small><strong><Money v={c.low35.balance}/></strong>
+        on {fmtDate(c.low35.date)} · {c.payday ? <>before income on {fmtDate(c.payday)} <Money v={c.low.balance}/></> : 'no income scheduled'}</div>
       <div><small>End of 35 days</small><strong><Money v={c.rows[34].balance}/></strong>Minimum <Money v={c.buffer}/></div>
     </div>
     {!account && warnings.map(({a,first})=><button key={a.id} className="hf-notice" onClick={()=>{setAccount(a.id);setPicked(first!.date)}}>
@@ -65,7 +69,8 @@ export default function CashCalendar() {
       First shortfall on {fmtDate(c.firstShort.date)} · <Money v={c.buffer-c.firstShort.balance}/> below the minimum</button>}
     <div className="hf-split">
       <div>
-        {list ? <div className="table-wrap panel flush"><table className="t"><thead><tr><th>Date</th><th className="r">In</th><th className="r">Out</th><th className="r">Balance</th></tr></thead>
+        {view==='graph' ? <div className="panel"><BalanceChart rows={c.rows} buffer={c.buffer} low={c.low35.date} selected={selected.date} onPick={setPicked}/></div> :
+          view==='list' ? <div className="table-wrap panel flush"><table className="t"><thead><tr><th>Date</th><th className="r">In</th><th className="r">Out</th><th className="r">Balance</th></tr></thead>
           <tbody>{c.rows.map(d=><tr key={d.date} className={d.below?'hf-over':''}>
             <td><button className="btn sm" aria-pressed={d===selected} onClick={()=>setPicked(d.date)}>{fmtDate(d.date)}</button></td>
             <td className="r"><Money v={d.incoming}/></td><td className="r"><Money v={d.outgoing}/></td><td className="r"><Money v={d.balance}/></td>
@@ -79,13 +84,13 @@ export default function CashCalendar() {
               <span className="hf-dots">{d.incoming>0 && <i/>}{d.outgoing>0 && <i className="out"/>}{d.below && <b>!</b>}</span>
             </button>)}
           </div>}
-        <p className="small muted">Select a date for exact amounts. Green dots mark money in, plum dots mark money out. Shaded dates with ! fall below your minimum.</p>
+        <p className="small muted">{view==='graph' ? 'Click the graph to see a day. The plum dot marks the lowest balance; the dashed plum line is your minimum.' : <>Select a date for exact amounts. Green dots mark money in, plum dots mark money out. Shaded dates with ! fall below your minimum.</>}</p>
       </div>
       <section className="panel hf-day" aria-live="polite">
         <h2>{fmtDate(selected.date,true)}</h2>
         <div className="hf-row"><span>Opening</span><Money v={selected.balance-selected.incoming+selected.outgoing}/></div>
         {selected.items.map((e,i)=><Link className="hf-row" key={i} to={e.link}>
-          <div>{e.label}<small>{m.accountById.get(e.accountId)?.name} · {e.kind}</small></div><Money sign tone v={e.amount}/>
+          <div>{e.label}<small>{e.category ? e.category+' · ' : ''}{m.accountById.get(e.accountId)?.name} · {e.kind}</small></div><Money sign tone v={e.amount}/>
         </Link>)}
         {!selected.items.length && <p className="small muted">No dated movements.</p>}
         <div className="hf-row"><b>Closing balance</b><strong><Money v={selected.balance}/></strong></div>

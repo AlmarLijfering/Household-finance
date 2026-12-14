@@ -13,6 +13,7 @@ import { Icon, Money, Seg } from '../components/ui';
 import { ARCHIVE_YEAR } from '../lib/db';
 import { cashCalendar, reviewMonth, subscriptionWatch } from '../lib/calc/planning';
 import { txOrder, totalBase } from '../lib/calc/model';
+import { txCategoryText } from '../components/TxTable';
 
 type Period = '3' | '6' | '12' | 'ytd';
 
@@ -83,9 +84,9 @@ export default function Dashboard({planning = false}: {planning?: boolean}) {
       {!mb.lines.length && <div className="notice">No budget yet. This projection includes bookings only. <Link to="/budget">Set up this month</Link></div>}
       <div className="hf-stats">
         <Link to="/accounts"><small>In the bank today</small><strong><Money v={bank}/></strong>Current accounts · excludes cash</Link>
+        <Link to="/calendar"><small>Lowest cash in 35 days</small><strong><Money v={calendar.low35.balance}/></strong>
+          on {fmtDate(calendar.low35.date)} · {calendar.payday ? <>before next income <Money v={calendar.low.balance}/></> : 'no income scheduled'}</Link>
         <Link to="/recurring" state={{due:true}}><small>Due in the next 7 days</small><strong><Money v={dueSoon}/></strong>{due.length} payments · bills and subscriptions</Link>
-        <Link to="/calendar"><small>{calendar.payday?'Lowest before next income':'Lowest in 35 days'}</small><strong><Money v={calendar.low.balance}/></strong>
-          {fmtDate(calendar.low.date)} · {calendar.payday?'next income '+fmtDate(calendar.payday):'no income scheduled'}</Link>
       </div>
       <nav className="hf-shortcuts" aria-label="Quick actions">
         {planning ? <><Link className="btn primary" to="/budget">Edit budget</Link>
@@ -150,7 +151,7 @@ export default function Dashboard({planning = false}: {planning?: boolean}) {
           <div className="list">
             {recent.map(t=><button type="button" className="hf-row hf-entry" key={t.id} onClick={()=>openTx({id:t.id})}>
               <div>{t.payee || t.memo || (t.transferId?'Transfer':'Transaction')}
-                <small>{fmtDate(t.date)} · {m.accountById.get(t.accountId)?.name}{t.budgetMonth?' · for '+monthLabel(t.budgetMonth):''}</small>
+                <small>{txCategoryText(m,t)} · {fmtDate(t.date)} · {m.accountById.get(t.accountId)?.name}{t.budgetMonth?' · for '+monthLabel(t.budgetMonth):''}</small>
               </div><Money v={t.amount} sign tone cur={m.accountById.get(t.accountId)?.currency}/>
             </button>)}
             {!recent.length && <p className="empty">No transactions recorded yet.</p>}

@@ -1,6 +1,6 @@
 import type { Account, ReviewSnapshot } from '../types';
 import { addDays, addMonths, fmtDate, nowIso, sum, today } from '../util';
-import { accountBalance, isSpendable, toBase, txBase, type Model } from './model';
+import { accountBalance, categoryLabel, isSpendable, toBase, txBase, type Model } from './model';
 import { computeMonth } from './budget';
 import { historyFor, isRecurringActive, upcoming } from './recurring';
 import { annualDues, annualSchedule } from './yearly';
@@ -15,6 +15,7 @@ export interface CashEvent {
   kind: 'booking' | 'schedule' | 'plan' | 'annual';
   transfer: boolean;
   link: string;
+  category?: string; // category name, or transfer/split description
 }
 
 export function cashCalendar(m: Model, accountId = '', start = today(), days = 35) {
@@ -33,7 +34,8 @@ export function cashCalendar(m: Model, accountId = '', start = today(), days = 3
   for (const t of m.transactions) {
     if (t.date <= start) continue; // today's entries are already in the opening balance
     add({ date:t.date, accountId:t.accountId, amount:txBase(m,t), kind:'booking',
-      label:t.payee || t.memo || (t.transferId ? 'Transfer' : 'Booked transaction'), transfer:!!t.transferId, link:'/accounts/'+t.accountId });
+      label:t.payee || t.memo || (t.transferId ? 'Transfer' : 'Booked transaction'), transfer:!!t.transferId, link:'/accounts/'+t.accountId,
+      category:t.splits?.length ? `Split · ${t.splits.length} categories` : t.transferId && !t.categoryId ? 'Transfer' : categoryLabel(m,t.categoryId) });
   }
   const annual=annualSchedule(m,start);
   for (const u of upcoming(m, start, end, false)) {
@@ -43,7 +45,8 @@ export function cashCalendar(m: Model, accountId = '', start = today(), days = 3
     if (!a || a.archived) continue;
     const amount = native(a, u.amount, u.date);
     const transfer = r.kind === 'transfer';
-    const common = { date:u.date, kind:'schedule' as const, transfer, link:'/recurring' };
+    const common = { date:u.date, kind:'schedule' as const, transfer, link:'/recurring',
+      category:transfer && !r.categoryId ? 'Transfer' : categoryLabel(m,r.categoryId) };
     const dest = r.toAccountId ? m.accountById.get(r.toAccountId) : undefined;
     add({...common, accountId:a.id, amount, label:transfer ? `${r.name} → ${dest?.name ?? 'Transfer'}` : r.name});
     if (transfer && dest) add({...common, accountId:dest.id, amount:-amount, label:`${r.name} ← ${a.name}`});
@@ -51,13 +54,13 @@ export function cashCalendar(m: Model, accountId = '', start = today(), days = 3
   for (const p of m.planned) {
     const a = m.accountById.get(p.accountId);
     if (p.scenarioId || !a) continue;
-    add({date:p.date, accountId:a.id, amount:native(a,p.amount,p.date), kind:'plan', label:p.memo || 'Planned item', transfer:false, link:'/forecast'});
+    add({date:p.date, accountId:a.id, amount:native(a,p.amount,p.date), kind:'plan', label:p.memo || 'Planned item', transfer:false, link:'/forecast', category:categoryLabel(m,p.categoryId)});
   }
   for (const fund of m.yearlyFunds) {
     if (!fund.accountId || !ids.has(fund.accountId)) continue;
     for (const {item,amount} of annual.dues) {
       if (item.year !== fund.year) continue;
-      add({date:item.dueDate, accountId:fund.accountId, amount:-amount, kind:'annual', label:item.name, transfer:false, link:'/yearly'});
+      add({date:item.dueDate, accountId:fund.accountId, amount:-amount, kind:'annual', label:item.name, transfer:false, link:'/yearly', category:categoryLabel(m,item.categoryId)});
     }
   }
   let balance = opening;
@@ -72,7 +75,9 @@ export function cashCalendar(m: Model, accountId = '', start = today(), days = 3
   const payday = rows.find(row=>row.items.some(e=>!e.transfer && e.amount>0));
   const low = rows.filter(row=>!payday || row.date < payday.date)
     .reduce((a,b)=>b.balance<a.balance ? b : a, {date:start,balance:opening});
-  return { rows, opening, buffer, low, payday:payday?.date, firstShort:rows.find(r=>r.below) };
+  // Lowest close over the whole window, whatever income comes in between.
+  const low35 = rows.reduce((a,b)=>b.balance<a.balance ? b : a, {date:start,balance:opening});
+  return { rows, opening, buffer, low, low35, payday:payday?.date, firstShort:rows.find(r=>r.below) };
 }
 
 /** Funding on the first day of each future month. This month's balance is already in hand. */

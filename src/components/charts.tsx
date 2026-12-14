@@ -1,5 +1,5 @@
 import { Bar, BarChart, CartesianGrid, ComposedChart, Line, LineChart, ResponsiveContainer, Tooltip, XAxis, YAxis, ReferenceLine } from 'recharts';
-import { fmtMoney, MONTHS } from '../lib/util';
+import { fmtDate, fmtDay, fmtMoney, MONTHS } from '../lib/util';
 
 // Validated categorical order (colour-blind separation checked): income, spending, third, fourth.
 export const SERIES = ['#2D8A5F', '#9B5BB5', '#C98512', '#2F79B5'];
@@ -186,6 +186,34 @@ export function HBars({ rows, color = SERIES[1], onPick }: { rows: Array<{ label
           </div>
         </div>
       ))}
+    </div>
+  );
+}
+
+/** Daily closing balance over the cash-flow window, with the minimum and the low point marked. */
+export function BalanceChart({ rows, buffer, low, selected, onPick, height = 320 }: { rows: Array<{ date: string; balance: number }>; buffer: number; low?: string; selected?: string; onPick?: (date: string) => void; height?: number }) {
+  const lowRow = rows.find((r) => r.date === low);
+  return (
+    <div>
+      <Legend items={[['Closing balance', SERIES[3]], ...(buffer ? [['Minimum', SERIES[1]] as [string, string]] : [])]} />
+      <div style={{ height }}>
+        <ResponsiveContainer>
+          <LineChart data={rows} margin={{ top: 12, right: 12, left: 0, bottom: 0 }}
+            onClick={(e: any) => { const d = e?.activeLabel ?? rows[e?.activeTooltipIndex]?.date; if (d && onPick) onPick(String(d)); }}
+            style={onPick ? { cursor: 'pointer' } : undefined}>
+            <CartesianGrid vertical={false} stroke="#E6EAE8" />
+            <XAxis dataKey="date" tickFormatter={(d: string) => fmtDate(d)} tick={AXIS} axisLine={false} tickLine={false} minTickGap={24} />
+            <YAxis tickFormatter={compact} tick={AXIS} axisLine={false} tickLine={false} width={52} domain={['auto', 'auto']} />
+            <ReferenceLine y={0} stroke="#9AA5AE" strokeDasharray="3 3" />
+            {buffer ? <ReferenceLine y={buffer} stroke={SERIES[1]} strokeDasharray="5 4" /> : null}
+            {selected ? <ReferenceLine x={selected} stroke="#9AA5AE" /> : null}
+            <Tooltip cursor={{ stroke: '#9AA5AE', strokeDasharray: '3 3' }} content={<TipBox title={(d: string) => fmtDay(d)} />} />
+            <Line type="stepAfter" dataKey="balance" name="Closing balance" stroke={SERIES[3]} strokeWidth={2}
+              dot={(p: any) => p.payload?.date === lowRow?.date ? <circle key="low" cx={p.cx} cy={p.cy} r={5} fill={SERIES[1]} stroke="#fff" strokeWidth={2} /> : <g key={p.index} />}
+              activeDot={{ r: 5, stroke: '#fff', strokeWidth: 2 }} isAnimationActive={false} />
+          </LineChart>
+        </ResponsiveContainer>
+      </div>
     </div>
   );
 }
