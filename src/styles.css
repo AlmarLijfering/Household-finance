@@ -396,6 +396,12 @@ textarea {
   font-size: 12px;
   color: var(--ink-3);
 }
+.amount-error {
+  display: block;
+  font-size: 12px;
+  color: var(--plum);
+  white-space: normal;
+}
 .input,
 select.input,
 textarea.input {
@@ -2968,4 +2974,7 @@ tr:hover .bills-badge.none,
 }
 .list-group-head .muted {
   font-weight: 500;
+}
+.input[aria-invalid='true'] {
+  border-color: var(--plum);
 }

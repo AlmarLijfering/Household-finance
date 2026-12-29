@@ -3,7 +3,8 @@ import { existsSync, readFileSync } from 'node:fs';
 import { buildModel, DEFAULT_SETTINGS, accountBalance, monthBalance, isSpendable, type Model } from '../src/lib/calc/model';
 import { computeMonth, annualGrid, linesForCopy } from '../src/lib/calc/budget';
 import { cashFlow, spendingByCategory, balanceHistory } from '../src/lib/calc/reports';
-import { closeCheck, planClose, planReopen, opTouchesClosed, yearsOverview } from '../src/lib/calc/yearclose';
+import { balanceOnBankDate, closeCheck, planClose, planReopen, opTouchesClosed, yearsOverview } from '../src/lib/calc/yearclose';
+import { bankDifference, bookedSinceBank } from '../src/pages/Register';
 import { readWorkbook } from '../src/lib/importer/workbook';
 import { parseWorkbook } from '../src/lib/importer/parse';
 import { buildCommit, suggestAccountMap } from '../src/lib/importer/commit';
@@ -177,4 +178,33 @@ describe.runIf(existsSync(f2026))('closing 2026 on the real workbook', () => {
       expect(cur.accountById.get(a.id)!.openingBalance).toBe(a.openingBalance);
     }
   }, 60000);
+});
+
+describe('bank balance check around a year close', () => {
+  const withBank = (statementDate: string, statementBalance: number) => {
+    const m = sample();
+    return buildModel({ ...m, accounts: m.accounts.map((a) => (a.id === 'a' ? { ...a, statementDate, statementBalance } : a)) } as any);
+  };
+  const acct = (m: Model) => m.accountById.get('a')!;
+  it('gives the same difference before and after closing, whatever the bank date', () => {
+    for (const date of ['2026-06-10', '2026-12-24', '2026-12-28', '2026-12-31', '2027-01-03', '2027-01-20', '2027-02-10']) {
+      const m = withBank(date, 12345);
+      const after = apply(m, planClose(m, 2026, 'test', 'onedrive').changes);
+      expect(balanceOnBankDate(after, acct(after), date), date).toBe(accountBalance(m, 'a', date));
+      expect(bankDifference(after, acct(after)), date).toBe(bankDifference(m, acct(m)));
+      expect(bookedSinceBank(after, acct(after)), date).toEqual(bookedSinceBank(m, acct(m)));
+    }
+  });
+  it('a bank date entered after the close works too; one far back is not compared', () => {
+    const m = sample();
+    const after = apply(m, planClose(m, 2026, 'test', 'onedrive').changes);
+    expect(balanceOnBankDate(after, acct(after), '2026-12-31')).toBe(accountBalance(m, 'a', '2026-12-31'));
+    expect(balanceOnBankDate(after, acct(after), '2026-06-10')).toBeNull();
+  });
+  it('a year closed by an earlier version does not show a false difference', () => {
+    const m = withBank('2026-12-31', 0);
+    const after = apply(m, planClose(m, 2026, 'test', 'onedrive').changes);
+    const old = buildModel({ ...after, closedYears: after.closedYears.map((c) => ({ ...c, tail: undefined })) } as any);
+    expect(bankDifference(old, acct(old))).toBeNull();
+  });
 });

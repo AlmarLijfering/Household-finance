@@ -1,3 +1,4 @@
+import { MissingRates } from '../components/MissingRates';
 import { Link } from 'react-router-dom';
 import { useMemo, useState } from 'react';
 import { useModel } from '../lib/useModel';
@@ -46,6 +47,7 @@ export default function Forecast() {
         </div>
       </div>
 
+      <MissingRates m={m} />
       <div className="kpis">
         <div>
           <div className="k-label">In {monthLabel(end.month)}</div>

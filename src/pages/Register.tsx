@@ -2,6 +2,7 @@ import { useMemo, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import { useModel } from '../lib/useModel';
 import { accountBalance, runningBalances, txOrder } from '../lib/calc/model';
+import { archivedBetween, balanceOnBankDate } from '../lib/calc/yearclose';
 import { TxTable, matchesSearch } from '../components/TxTable';
 import { AmountInput, Field, Icon, Modal, Money, useToast } from '../components/ui';
 import { useTxEditor } from '../App';
@@ -13,7 +14,8 @@ import { AccountForm } from './Accounts';
 /** How far the app's balance is from the bank balance you entered (on that date). */
 export function bankDifference(m: ReturnType<typeof useModel>, a: Account): number | null {
   if (a.statementBalance == null) return null;
-  return accountBalance(m, a.id, a.statementDate ?? today()) - a.statementBalance;
+  const app = balanceOnBankDate(m, a, a.statementDate ?? today());
+  return app == null ? null : app - a.statementBalance;
 }
 
 /** Bookings dated after the bank balance you entered (up to today): that balance no longer covers them. */
@@ -21,7 +23,9 @@ export function bookedSinceBank(m: ReturnType<typeof useModel>, a: Account): { n
   if (a.statementBalance == null || !a.statementDate) return null;
   const on = today();
   const txs = m.transactions.filter((t) => t.accountId === a.id && t.date > a.statementDate! && t.date <= on);
-  return txs.length ? { n: txs.length, amount: sum(txs.map((t) => t.amount)) } : null;
+  const old = archivedBetween(m, a.id, a.statementDate, on); // booked since, but moved to a closed year
+  const n = txs.length + old.n;
+  return n ? { n, amount: sum(txs.map((t) => t.amount)) + old.amount } : null;
 }
 
 export default function Register() {
@@ -100,7 +104,7 @@ export default function Register() {
             {diff == null ? <span className="muted">—</span> : outOfDate ? 'Out of date' : diff === 0 ? 'None' : <Money v={-diff} sign cur={acc.currency} />}
           </div>
           <div className="small muted">
-            {diff == null ? 'enter a bank balance to compare' : outOfDate ? `${since!.n} booking${since!.n === 1 ? '' : 's'} after ${fmtDate(acc.statementDate!)}` : diff === 0 ? 'the app matches the bank' : diff > 0 ? 'the bank has less than the app' : 'the bank has more than the app'}
+            {diff == null ? (acc.statementBalance != null ? 'that date is in a closed year: enter a newer bank balance' : 'enter a bank balance to compare') : outOfDate ? `${since!.n} booking${since!.n === 1 ? '' : 's'} after ${fmtDate(acc.statementDate!)}` : diff === 0 ? 'the app matches the bank' : diff > 0 ? 'the bank has less than the app' : 'the bank has more than the app'}
           </div>
         </div>
         <div>
@@ -176,7 +180,7 @@ export function BankBalanceForm({ account, onClose }: { account: Account; onClos
   const toast = useToast();
   const [date, setDate] = useState(today());
   const [bal, setBal] = useState(account.statementBalance ?? accountBalance(m, account.id, today()));
-  const appOnDate = accountBalance(m, account.id, date);
+  const appOnDate = balanceOnBankDate(m, account, date); // null: too far back in a closed year
   return (
     <Modal
       title={`Bank balance · ${account.name}`}
@@ -207,7 +211,7 @@ export function BankBalanceForm({ account, onClose }: { account: Account; onClos
       <div className="form-grid">
         <Field label="Balance at the bank" help={bal !== appOnDate ? undefined : 'Same as the app'}>
           <AmountInput value={bal} onChange={setBal} autoFocus />
-          {bal !== appOnDate ? (
+          {appOnDate != null && bal !== appOnDate ? (
             <button type="button" className="btn sm ghost" style={{ marginTop: 6 }} onClick={() => setBal(appOnDate)}>
               Use the app’s balance (<Money v={appOnDate} cur={account.currency} />)
             </button>
@@ -218,8 +222,8 @@ export function BankBalanceForm({ account, onClose }: { account: Account; onClos
         </Field>
       </div>
       <p className="small" style={{ marginTop: 12 }}>
-        App balance on that date: <Money v={appOnDate} cur={account.currency} />
-        {bal !== appOnDate ? (
+        {appOnDate == null ? 'That date is in a closed year, so the app cannot compare it. Use a more recent date.' : <>App balance on that date: <Money v={appOnDate} cur={account.currency} /></>}
+        {appOnDate == null ? null : bal !== appOnDate ? (
           <span style={{ color: 'var(--plum)' }}>
             {' '}
             · difference <Money v={bal - appOnDate} sign cur={account.currency} />

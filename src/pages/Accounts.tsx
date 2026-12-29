@@ -1,8 +1,9 @@
 import { useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { useModel } from '../lib/useModel';
-import { balancesByAccount, isReserve, isSpendable, toBase } from '../lib/calc/model';
+import { balancesByAccount, hasRate, isReserve, isSpendable, toBase } from '../lib/calc/model';
 import { Field, Icon, Modal, Money, AmountInput, useToast } from '../components/ui';
+import { MissingRates } from '../components/MissingRates';
 import { put } from '../lib/db';
 import type { Account, AccountType } from '../lib/types';
 import { BankBalanceForm, bankDifference, bookedSinceBank } from './Register';
@@ -126,6 +127,7 @@ export default function Accounts() {
           </button>
         </div>
       </div>
+      <MissingRates m={m} />
       {groups.map(([label, f]) => {
         const list = visible.filter(f);
         if (!list.length) return null;
@@ -156,7 +158,7 @@ export default function Accounts() {
                       <Money v={bal.get(a.id) ?? 0} cur={a.currency} className="title" />
                       {a.currency !== m.settings.baseCurrency ? (
                         <div className="meta">
-                          ≈ <Money v={base(a)} /> {m.settings.baseCurrency}
+                          {hasRate(m, a.currency) ? <>≈ <Money v={base(a)} /> {m.settings.baseCurrency}</> : <span className="badge bad">No {a.currency} rate</span>}
                         </div>
                       ) : null}
                     </div>

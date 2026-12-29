@@ -4,7 +4,7 @@ import type { Split, Transaction, ID } from '../lib/types';
 import { useModel } from '../lib/useModel';
 import { nowIso, today, uid, fmtMoney, sum, addDays, fmtDate, daysBetween } from '../lib/util';
 import { AmountInput, Field, Icon, Modal, Seg, useToast, Money } from './ui';
-import { categoryAllowed, categoryActiveOn, moveTarget, otherAccount, type Model } from '../lib/calc/model';
+import { categoryAllowed, categoryActiveOn, hasRate, kindOf, moveTarget, otherAccount, rateFor, type Model } from '../lib/calc/model';
 import { CategoryForm } from './CategoryForm';
 import { prepareBooking, budgetMonthOf, draftFor, isRecurringActive, signedAmount } from '../lib/calc/recurring';
 import { BudgetDatePicker } from './BudgetDatePicker';
@@ -26,6 +26,13 @@ export interface TxDraft {
   pickBill?: boolean; // open on the list of due bills
   dueDate?: string; // which due date of the bill this pays (default: its next date)
   budgetMonth?: string; // count it for this budget month
+}
+
+/** Whether a category of this group kind can be chosen for money out, money in or a transfer. */
+export function fitsType(type: 'expense' | 'income' | 'transfer', groupKind: string | null): boolean {
+  if (type === 'income') return groupKind === 'income' || groupKind === 'opening';
+  if (type === 'transfer') return groupKind === 'reservation' || groupKind === 'transfer';
+  return groupKind !== 'income' && groupKind !== 'opening';
 }
 
 /**
@@ -53,7 +60,10 @@ export function CategorySelect({ value, onChange, m, filter, allowEmpty = true, 
   const account = accountId ? m.accountById.get(accountId) : undefined;
   const on = date ?? today();
   // ended categories are only offered for dates up to their end (filters can show them all)
-  const visible = (c: Model['categories'][number]) => !c.archived && (c.id === value || (!exclude?.has(c.id) && categoryAllowed(c, account) && (showEnded || categoryActiveOn(c, on))));
+  // the chosen category is always listed, so the form never shows "No category" while it holds one
+  const visible = (c: Model['categories'][number]) =>
+    c.id === value ||
+    (!c.archived && !exclude?.has(c.id) && categoryAllowed(c, account) && (showEnded || categoryActiveOn(c, on)) && (!filter || filter(m.groupById.get(c.groupId)?.kind ?? '')));
   const firstGroup = m.groups.find((g) => !filter || filter(g.kind));
   return (
     <>
@@ -65,11 +75,12 @@ export function CategorySelect({ value, onChange, m, filter, allowEmpty = true, 
       onChange={(e) => (e.target.value === '__new' ? setCreating(true) : onChange(e.target.value || null))}
     >
       {allowEmpty ? <option value="">{emptyLabel ?? '— No category —'}</option> : null}
-      {categoryBlocks(m, (c) => visible(c) && (!filter || filter(m.groupById.get(c.groupId)?.kind ?? ''))).map((b) => (
+      {categoryBlocks(m, visible).map((b) => (
         <optgroup key={b.key} label={b.label}>
           {b.cats.map((c) => (
             <option key={c.id} value={c.id}>
               {c.name}
+              {c.archived ? ' (archived)' : ''}
               {!categoryActiveOn(c, on) ? ` (ended ${c.activeUntil})` : ''}
             </option>
           ))}
@@ -177,7 +188,8 @@ export function TxEditor({ draft, onClose, onReplace }: { draft: TxDraft; onClos
   );
   const [monthTouched, setMonthTouched] = useState(false);
   const [categoryId, setCategoryId] = useState<ID | null>((outSide ?? existing)?.categoryId ?? draft.categoryId ?? null);
-  const [splits, setSplits] = useState<Split[]>(existing?.splits?.map((s) => ({ ...s, amount: Math.abs(s.amount) })) ?? []);
+  const [allSplits, setSplits] = useState<Split[]>(existing?.splits?.map((s) => ({ ...s, amount: Math.abs(s.amount) })) ?? []);
+  const splits = kind === 'transfer' ? [] : allSplits; // a transfer has one category, never split lines
   // Clearing and reconciliation are not used: the status is kept only for older data.
   const cleared = existing ? existing.status !== 'uncleared' : true;
   const reconciled = false;
@@ -207,8 +219,19 @@ export function TxEditor({ draft, onClose, onReplace }: { draft: TxDraft; onClos
   const endedCats = (splits.length ? splits.map((s) => s.categoryId) : [categoryId])
     .map((id) => (id ? m.categoryById.get(id) : undefined))
     .filter((c) => c && !categoryActiveOn(c, date)) as Array<{ name: string; activeUntil?: string }>;
-  const valid = !endedCats.length && !tooEarly && !inClosed && amount > 0 && accountId && (kind !== 'transfer' || (toId && toId !== accountId)) && (!splits.length || splitLeft === 0);
+  // the receiving amount is stored when saving, so without a rate it would be wrong for good
+  const toCur = kind === 'transfer' ? m.accountById.get(toId)?.currency : undefined;
+  const noRate = acc && toCur && toCur !== acc.currency ? [acc.currency, toCur].filter((c) => !hasRate(m, c)) : [];
+  const valid = !noRate.length && !endedCats.length && !tooEarly && !inClosed && amount > 0 && accountId && (kind !== 'transfer' || (toId && toId !== accountId)) && (!splits.length || splitLeft === 0);
 
+  /** Another type: categories that do not fit it are cleared, not kept out of sight. */
+  function pickKind(k: 'expense' | 'income' | 'transfer') {
+    setAutoTransfer(null);
+    if (k === kind) return;
+    setKind(k);
+    if (categoryId && !fitsType(k, kindOf(m, categoryId))) setCategoryId(null);
+    if (k !== 'transfer') setSplits(allSplits.map((s) => (s.categoryId && !fitsType(k, kindOf(m, s.categoryId)) ? { ...s, categoryId: null } : s)));
+  }
   function pickCategory(id: ID | null) {
     setCategoryId(id);
     const target = moveTarget(m, id);
@@ -234,7 +257,7 @@ export function TxEditor({ draft, onClose, onReplace }: { draft: TxDraft; onClos
       const base = { date, payee: payee || undefined, memo: memo || undefined, status, transferId, createdAt: existing?.createdAt ?? at, updatedAt: at } as const;
       const out: Transaction = { ...(outSide ?? ({} as Transaction)), ...base, id: outSide?.id ?? existing?.id ?? uid(), accountId, amount: -amount, categoryId, splits: undefined, transferAccountId: toId };
       const toAcc = m.accountById.get(toId);
-      const inAmount = toAcc && acc && toAcc.currency !== acc.currency ? Math.round((amount * rateOf(m, acc.currency, date)) / rateOf(m, toAcc.currency, date)) : amount;
+      const inAmount = toAcc && acc && toAcc.currency !== acc.currency ? Math.round((amount * rateFor(m, acc.currency, date)) / rateFor(m, toAcc.currency, date)) : amount;
       const inn: Transaction = { ...(inSide ?? ({} as Transaction)), ...base, id: inSide?.id ?? uid(), accountId: toId, amount: inAmount, categoryId: null, splits: undefined, transferAccountId: accountId };
       // an ordinary transaction turned into a transfer keeps its id on the outgoing side
       changes.push({ table: 'transactions', put: out }, { table: 'transactions', put: inn });
@@ -280,7 +303,7 @@ export function TxEditor({ draft, onClose, onReplace }: { draft: TxDraft; onClos
     onClose();
   }
 
-  const catFilter = kind === 'income' ? (k: string) => k === 'income' || k === 'opening' : kind === 'transfer' ? (k: string) => k === 'reservation' || k === 'transfer' : (k: string) => k !== 'income' && k !== 'opening';
+  const catFilter = (k: string) => fitsType(kind, k);
 
   return (
     <Modal
@@ -310,8 +333,7 @@ export function TxEditor({ draft, onClose, onReplace }: { draft: TxDraft; onClos
           onChange={(k) => {
             if (k === 'bill') return setBillMode(true);
             setBillMode(false);
-            setKind(k);
-            setAutoTransfer(null);
+            pickKind(k);
           }}
           options={[
             ['expense', 'Money out'],
@@ -352,7 +374,7 @@ export function TxEditor({ draft, onClose, onReplace }: { draft: TxDraft; onClos
                 onChange={(e) => {
                   setPayee(e.target.value);
                   const c = payees.get(e.target.value);
-                  if (c && !categoryId) setCategoryId(c);
+                  if (c && !categoryId && fitsType(kind, kindOf(m, c))) setCategoryId(c);
                 }}
                 placeholder={kind === 'income' ? 'Employer, client…' : 'Shop, person…'}
               />
@@ -450,7 +472,12 @@ export function TxEditor({ draft, onClose, onReplace }: { draft: TxDraft; onClos
             {monthLabel(effMonth)} is not open for booking yet. You can book up to {monthLabel(maxMonth)}; plan later months in the budget or the forecast instead.
           </div>
         ) : null}
-        {kind === 'transfer' && acc && m.accountById.get(toId)?.currency !== acc.currency ? (
+        {noRate.length ? (
+          <div className="notice bad small">
+            There is no exchange rate for {noRate.join(' and ')} yet, so the receiving amount cannot be worked out. Add the rate under Settings → Household &amp; currency first.
+          </div>
+        ) : null}
+        {kind === 'transfer' && acc && !noRate.length && m.accountById.get(toId)?.currency !== acc.currency ? (
           <div className="notice info small">
             Different currencies: the receiving side is converted at the rate for {date}. <Money v={amount} cur={acc.currency} />
           </div>
@@ -459,12 +486,4 @@ export function TxEditor({ draft, onClose, onReplace }: { draft: TxDraft; onClos
       </div>
     </Modal>
   );
-}
-
-function rateOf(m: Model, cur: string, date: string) {
-  if (cur === m.settings.baseCurrency) return 1;
-  const arr = m.ratesByCurrency.get(cur) ?? [];
-  let r = arr[0]?.rate ?? 1;
-  for (const x of arr) if (x.date <= date) r = x.rate;
-  return r;
 }

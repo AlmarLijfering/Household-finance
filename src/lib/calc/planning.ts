@@ -4,6 +4,7 @@ import { accountBalance, categoryLabel, isSpendable, toBase, txBase, type Model 
 import { computeMonth } from './budget';
 import { historyFor, isRecurringActive, upcoming } from './recurring';
 import { annualDues, annualSchedule } from './yearly';
+import { balanceOnBankDate } from './yearclose';
 import { earmarkHints } from './earmark';
 import { periodEnd, periodStart, txMonth } from './period';
 
@@ -124,7 +125,7 @@ export function reviewMonth(m:Model,month:string,asOf=today()) {
   const unclassified = transactions.filter(t=>!t.transferId && !t.categoryId && !t.splits?.length);
   const earmarks = transactions.filter(t=>hints.has(t.id));
   const differences = m.accounts.filter(a=>!a.archived && a.statementBalance!=null).map(a=>({
-    account:a, difference:accountBalance(m,a.id,a.statementDate ?? asOf)-a.statementBalance!
+    account:a, difference:(balanceOnBankDate(m,a,a.statementDate ?? asOf) ?? a.statementBalance!)-a.statementBalance!
   })).filter(d=>d.difference!==0);
   const end = periodEnd(m,month);
   const unpaid = upcoming(m,periodStart(m,month),end,false).filter(u=>u.date<=asOf && u.rec.kind!=='income');

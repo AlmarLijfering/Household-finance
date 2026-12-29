@@ -1,6 +1,8 @@
 import { describe, it, expect } from 'vitest';
-import { accountBalance, buildModel, DEFAULT_SETTINGS, otherAccount } from '../src/lib/calc/model';
+import { accountBalance, buildModel, DEFAULT_SETTINGS, missingRates, otherAccount } from '../src/lib/calc/model';
 import { yearlyPlan, yearlyView } from '../src/lib/calc/yearly';
+import { parseAmount } from '../src/lib/util';
+import { fitsType } from '../src/components/TxEditor';
 
 const base = (over: any = {}) =>
   buildModel({ settings: DEFAULT_SETTINGS, accounts: [], groups: [], categories: [], transactions: [], budgetLines: [], recurring: [], planned: [], scenarios: [], yearlyItems: [], yearlyFunds: [], fxRates: [], reconciliations: [], importBatches: [], ...over });
@@ -79,5 +81,46 @@ describe('yearly expenses list', () => {
     const plain = base({ groups: [g], categories: [cat('b', 'Bike service'), cat('a', 'Anniversary')], yearlyItems: [item('1', 'Bike service', 'b', '2026-02-01'), item('2', 'Anniversary', 'a', '2026-09-01')] });
     const r = yearlyPlan(plain, 2026, '2026-12-01').rows;
     expect(names(yearlyView(plain, r, { sort: 'category', openOnly: false }))).toEqual([[null, ['Anniversary', 'Bike service']]]);
+  });
+});
+
+describe('typed amounts', () => {
+  it('reads thousands separators in both notations', () => {
+    expect(parseAmount('1,500')).toBe(150000);
+    expect(parseAmount('1.500')).toBe(150000);
+    expect(parseAmount('-2.000 lei')).toBe(-200000);
+    expect(parseAmount('1,234,567')).toBe(123456700);
+    expect(parseAmount('1.234.567')).toBe(123456700);
+    expect(parseAmount('1.234.567,89')).toBe(123456789);
+  });
+  it('still reads decimals', () => {
+    expect(parseAmount('1,5')).toBe(150);
+    expect(parseAmount('12.50')).toBe(1250);
+    expect(parseAmount('0.500')).toBe(50);
+    expect(parseAmount('1500.00')).toBe(150000);
+  });
+  it('refuses text that is not an amount', () => {
+    for (const s of ['abc', '-', '1,23,4', '1.2.3']) expect(parseAmount(s)).toBeNull();
+  });
+});
+
+describe('categories per transaction type', () => {
+  it('keeps cost categories out of money in and income out of money out', () => {
+    expect(fitsType('income', 'expense')).toBe(false);
+    expect(fitsType('income', 'income')).toBe(true);
+    expect(fitsType('expense', 'income')).toBe(false);
+    expect(fitsType('expense', 'reservation')).toBe(true);
+    expect(fitsType('transfer', 'expense')).toBe(false);
+    expect(fitsType('transfer', 'reservation')).toBe(true);
+  });
+});
+
+describe('missing exchange rates', () => {
+  const eur = acc('eur', 1, { currency: 'EUR' });
+  const rate = { id: 'EUR:2026-01-01', currency: 'EUR', date: '2026-01-01', rate: 5, updatedAt: '' };
+  it('names currencies in use without a rate', () => {
+    expect(missingRates(base({ accounts: [acc('brd', 0), eur] }))).toEqual(['EUR']);
+    expect(missingRates(base({ accounts: [acc('brd', 0), eur], fxRates: [rate] }))).toEqual([]);
+    expect(missingRates(base({ accounts: [acc('brd', 0), { ...eur, archived: true }] }))).toEqual([]);
   });
 });

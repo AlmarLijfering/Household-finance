@@ -4,9 +4,9 @@
 // The budget month decides the year, never the date: a payment dated 25 Dec 2026 that counts
 // for January 2027 stays live; one dated 3 Jan 2027 that counts for December 2026 is archived.
 
-import type { Account, BudgetLine, ClosedYear, ID, MonthKey, Snapshot, TableName, Transaction } from '../types';
+import type { Account, BudgetLine, ClosedYear, ID, ISODate, MonthKey, Snapshot, TableName, Transaction } from '../types';
 import { TABLES } from '../types';
-import { kindOf, toBase, txBase, type Model } from './model';
+import { accountBalance, kindOf, toBase, txBase, type Model } from './model';
 import { monthOfDate, periodEnd, periodStart, txMonth } from './period';
 import { computeMonth } from './budget';
 import { nowIso, shiftMonth } from '../util';
@@ -217,6 +217,18 @@ export function planClose(m: Model, year: number, by: string, storage: ClosedYea
     accountPuts.push({ ...a, openingBalance: a.openingBalance + mv, openingDate: newDate });
   }
 
+  // bookings from the December budget month on, or from an earlier bank balance in this year
+  const bankDates = m.accounts.filter((a) => a.statementBalance != null && a.statementDate && a.statementDate >= periodStart(m, first)).map((a) => a.statementDate!);
+  const tailFrom = [periodStart(m, last), ...bankDates].sort()[0];
+  const tailMap = new Map<string, [ID, ISODate, number, number]>();
+  for (const t of txs) {
+    if (t.date < tailFrom) continue;
+    const e = tailMap.get(`${t.accountId}|${t.date}`) ?? [t.accountId, t.date, 0, 0];
+    e[2] += t.amount;
+    e[3] += 1;
+    tailMap.set(`${t.accountId}|${t.date}`, e);
+  }
+
   const importBatchIds = Array.from(new Set([...txs, ...lines, ...yearly].map((x: any) => x.importBatchId).filter(Boolean))) as ID[];
 
   const counts: Record<string, number> = {
@@ -246,6 +258,7 @@ export function planClose(m: Model, year: number, by: string, storage: ClosedYea
     balances,
     carryOut,
     lastMonthLines: m.budgetLines.filter((b) => b.month === last),
+    tail: { from: tailFrom, moves: [...tailMap.values()] },
     importBatchIds,
     updatedAt: at
   };
@@ -359,6 +372,34 @@ export function closedBalances(m: Model, month: MonthKey): Map<ID, number> | nul
   const map = new Map<ID, number>();
   for (const [mm, acc, v] of c.balances) if (mm === month) map.set(acc, v);
   return map;
+}
+
+/**
+ * The app's balance of an account on the date of a bank balance. Opening balances take over the money of
+ * closed years, so for a date in or just after a closed year the archived bookings after that date are
+ * taken off again. Null when the date lies too far back in a closed year to compare.
+ */
+export function balanceOnBankDate(m: Model, a: Account, date: ISODate): number | null {
+  const c = lastClosed(m);
+  if (!c) return accountBalance(m, a.id, date);
+  if (!c.tail) return date >= periodStart(m, `${c.year + 1}-01`) && date >= a.openingDate ? accountBalance(m, a.id, date) : null;
+  const before = c.openingBefore[a.id];
+  if ((before?.date ?? a.openingDate) > date) return before ? null : accountBalance(m, a.id, date);
+  if (date < c.tail.from) return null;
+  let b = a.openingBalance;
+  for (const t of m.transactions) if (t.accountId === a.id && t.date <= date) b += t.amount;
+  for (const [id, d, amount] of c.tail.moves) if (id === a.id && d > date) b -= amount;
+  return b;
+}
+/** Archived bookings of an account after `from`, up to and including `to`. */
+export function archivedBetween(m: Model, accountId: ID, from: ISODate, to: ISODate): { n: number; amount: number } {
+  const out = { n: 0, amount: 0 };
+  for (const [id, d, amount, n] of lastClosed(m)?.tail?.moves ?? [])
+    if (id === accountId && d > from && d <= to) {
+      out.n += n;
+      out.amount += amount;
+    }
+  return out;
 }
 
 /** Rollover from the last closed month into the first open one. */

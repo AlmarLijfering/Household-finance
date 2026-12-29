@@ -1,4 +1,4 @@
-import { createContext, useContext, useEffect, useState, type ReactNode } from 'react';
+import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
 import { cx, fmtMoney, parseAmount, fromMinor } from '../lib/util';
 
 // ---------- icons (inline, 20px, stroke) ----------
@@ -125,16 +125,23 @@ export function Field({ label, help, children, className }: { label: string; hel
   );
 }
 
-/** Amount input that keeps what the user typed until blur. Value in minor units. */
+/**
+ * Amount input that keeps what the user typed until blur. Value in minor units.
+ * Text that is not an amount never changes the value: the previous one is kept and a message says so.
+ */
 export function AmountInput({ value, onChange, className, inline, autoFocus, placeholder, ariaLabel, live: liveProp }: { value: number; onChange: (v: number) => void; className?: string; inline?: boolean; autoFocus?: boolean; placeholder?: string; ariaLabel?: string; live?: boolean }) {
   const live = liveProp ?? !inline; // forms update as you type; inline table cells save when you leave them
   const show = (v: number) => (v ? fmtMoney(v) : '');
   const [text, setText] = useState(show(value));
   const [focus, setFocus] = useState(false);
+  const [rejected, setRejected] = useState<string | null>(null);
+  const before = useRef(value); // the value when editing started, kept when the text cannot be read
   useEffect(() => {
     if (!focus) setText(show(value));
   }, [value, focus]);
+  const unreadable = (s: string) => s.trim() !== '' && parseAmount(s) == null;
   return (
+    <>
     <input
       className={cx('input num', inline && 'inline', className)}
       inputMode="decimal"
@@ -142,8 +149,11 @@ export function AmountInput({ value, onChange, className, inline, autoFocus, pla
       aria-label={ariaLabel}
       placeholder={placeholder ?? '0.00'}
       autoFocus={autoFocus}
+      aria-invalid={(focus && unreadable(text)) || rejected != null || undefined}
       onFocus={(e) => {
         setFocus(true);
+        setRejected(null);
+        before.current = value;
         // switch to the plain number for editing, unless something was already typed
         setText((prev) => (prev === show(value) ? (value ? fromMinor(value).toFixed(2) : '') : prev));
         const el = e.currentTarget;
@@ -152,17 +162,23 @@ export function AmountInput({ value, onChange, className, inline, autoFocus, pla
       onChange={(e) => {
         setText(e.target.value);
         // in forms, report every keystroke so Save buttons enable at once; inline cells save on blur
-        if (live) onChange(parseAmount(e.target.value) ?? 0);
+        if (live) onChange(unreadable(e.target.value) ? before.current : parseAmount(e.target.value) ?? 0);
       }}
       onBlur={() => {
         setFocus(false);
-        const v = parseAmount(text);
-        onChange(v ?? 0);
+        if (unreadable(text)) {
+          setRejected(text.trim());
+          if (live) onChange(before.current);
+          return;
+        }
+        onChange(parseAmount(text) ?? 0);
       }}
       onKeyDown={(e) => {
         if (e.key === 'Enter') (e.target as HTMLInputElement).blur();
       }}
     />
+    {rejected != null ? <small className="amount-error" role="alert">“{rejected}” is not an amount. {before.current ? `Kept ${fmtMoney(before.current)}.` : 'Nothing was filled in.'}</small> : null}
+    </>
   );
 }
 

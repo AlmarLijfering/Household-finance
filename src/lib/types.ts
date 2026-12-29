@@ -263,6 +263,11 @@ export interface ClosedYear {
   carryOut: Record<ID, number>;
   /** The last closed month's budget lines, so the first open month can still copy them. */
   lastMonthLines: BudgetLine[];
+  /**
+   * Archived bookings near the end of the year, per account and day: [accountId, date, native amount, bookings].
+   * Complete from `from` on, so the app balance on a bank date in the closed year can still be worked out.
+   */
+  tail?: { from: ISODate; moves: Array<[ID, ISODate, number, number]> };
   /** Import batches with rows in this year: they can no longer be undone. */
   importBatchIds: ID[];
   updatedAt: string;

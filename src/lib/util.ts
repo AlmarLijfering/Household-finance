@@ -48,10 +48,16 @@ export function fmtNum(minor: number, compact = false) {
   return fmtMoney(minor, 'RON', { compact });
 }
 
-/** Parse user-typed amounts: accepts "1.234,56", "1,234.56", "-50", "50 lei". */
+/**
+ * Parse user-typed amounts: accepts "1.234,56", "1,234.56", "-50", "50 lei".
+ * One kind of separator followed by groups of exactly three digits means thousands:
+ * "1,500", "1.500" and "1,234,567". Returns null when the text cannot be read as an amount.
+ */
 export function parseAmount(input: string): number | null {
   let s = String(input).trim().replace(/[^\d,.\-−+]/g, '').replace('−', '-');
   if (!s) return null;
+  if (/^[-+]?[1-9]\d{0,2}(?:(?:,\d{3})+|(?:\.\d{3})+)$/.test(s)) return toMinor(Number(s.replace(/[.,]/g, '')));
+  if (/^[-+]?[\d]*(?:,\d*){2,}$/.test(s)) return null; // several commas that are not thousands, e.g. "1,23,4"
   const lastComma = s.lastIndexOf(',');
   const lastDot = s.lastIndexOf('.');
   if (lastComma > lastDot) s = s.replace(/\./g, '').replace(',', '.');

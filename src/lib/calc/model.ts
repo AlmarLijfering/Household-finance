@@ -96,6 +96,13 @@ export function rateFor(m: Model, currency: string, date: ISODate): number {
   }
   return best.rate;
 }
+/** Whether amounts in `currency` can be converted to the base currency (rateFor falls back to 1 when not). */
+export const hasRate = (m: Model, currency: string) => currency === m.settings.baseCurrency || !!m.ratesByCurrency.get(currency)?.length;
+/** Currencies in use on accounts without any stored exchange rate: totals count them 1 to 1. */
+export function missingRates(m: Model): string[] {
+  const used = new Set(m.transactions.map((t) => t.accountId));
+  return Array.from(new Set(m.accounts.filter((a) => (!a.archived || used.has(a.id)) && !hasRate(m, a.currency)).map((a) => a.currency))).sort();
+}
 export function toBase(m: Model, amount: number, currency: string, date: ISODate): number {
   return Math.round(amount * rateFor(m, currency, date));
 }

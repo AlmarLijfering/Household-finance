@@ -1,3 +1,4 @@
+import { MissingRates } from '../components/MissingRates';
 import { useMemo, useState } from 'react';
 import { useModel } from '../lib/useModel';
 import { balanceHistory, cashFlow, incomeByCategory, spendingByCategory } from '../lib/calc/reports';
@@ -132,6 +133,7 @@ export default function Reports() {
           </button>
         </div>
       </div>
+      <MissingRates m={m} />
       <div className="row wrap" style={{ marginBottom: 'var(--s4)' }}>
         <div className="scroll-x">
           <Seg value={tab} onChange={setTab} options={[['flow', 'Income & spending'], ['cash', 'Cash flow'], ['spend', 'Spending'], ['income', 'Income'], ['groups', 'Category groups'], ['balances', 'Balances']]} />

@@ -13,6 +13,7 @@ import { Icon, Money, Seg } from '../components/ui';
 import { ARCHIVE_YEAR } from '../lib/db';
 import { cashCalendar, reviewMonth, subscriptionWatch } from '../lib/calc/planning';
 import { txOrder, totalBase } from '../lib/calc/model';
+import { MissingRates } from '../components/MissingRates';
 import { txCategoryText } from '../components/TxTable';
 
 type Period = '3' | '6' | '12' | 'ytd';
@@ -71,6 +72,7 @@ export default function Dashboard({planning = false}: {planning?: boolean}) {
         </nav>
       </div>
 
+      <MissingRates m={m} />
       <section className="hf-hero">
         <div><span className="hf-label">Projected balance at month end</span>
           <div className="hf-figure"><Money v={mb.runway.free}/> <small>{m.settings.baseCurrency}</small></div>

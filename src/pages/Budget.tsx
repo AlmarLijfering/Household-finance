@@ -6,6 +6,7 @@ import { annualGrid, computeMonth, linesForCopy, type LineResult } from '../lib/
 import { commit, put, del } from '../lib/db';
 import { AmountInput, Field, Icon, Meter, Modal, Money, Seg, useToast, Confirm } from '../components/ui';
 import { CategorySelect } from '../components/TxEditor';
+import { MissingRates } from '../components/MissingRates';
 import { Runway } from '../components/Runway';
 import { monthLabel, shiftMonth, uid, sum, MONTHS, cx, fmtDate, addDays, daysBetween } from '../lib/util';
 import { currentBudgetMonth, period, periodRule, ruleStart, weekRange } from '../lib/calc/period';
@@ -36,6 +37,7 @@ export default function Budget() {
           {!ARCHIVE_YEAR && month<=currentBudgetMonth(m) && view==='month' && <Link className="btn" to="/review" state={{month}}>Review month</Link>}
           <Seg value={view} onChange={setView} options={[['month', 'Month'], ['year', 'Year']]} ariaLabel="View" /></div>
       </div>
+      <MissingRates m={m} />
       {view === 'month' && (closedSummary(m, month) || (ARCHIVE_YEAR && Number(month.slice(0, 4)) !== ARCHIVE_YEAR)) ? (
         <ClosedMonth m={m} month={month} setMonth={setMonth} />
       ) : view === 'month' ? (
