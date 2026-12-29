@@ -190,16 +190,16 @@ export default function Transactions() {
             </select>
           </label>
           <label className="field more">
-            <span>Budget month</span>
-            <input className="input" type="month" value={month} onChange={(e) => setMonth(e.target.value)} />
-          </label>
-          <label className="field more">
             <span>Amount from</span>
             <input className="input" inputMode="decimal" placeholder="e.g. 100" value={minAmt} onChange={(e) => setMinAmt(e.target.value)} aria-invalid={minAmt.trim() !== '' && minV == null} />
           </label>
           <label className="field more">
             <span>Amount to</span>
             <input className="input" inputMode="decimal" placeholder="e.g. 500" value={maxAmt} onChange={(e) => setMaxAmt(e.target.value)} aria-invalid={maxAmt.trim() !== '' && maxV == null} />
+          </label>
+          <label className="field more">
+            <span>Budget month</span>
+            <input className="input" type="month" value={month} onChange={(e) => setMonth(e.target.value)} />
           </label>
           <label className="field more">
             <span>From date</span>
