@@ -57,12 +57,13 @@ Skipped on purpose: stock trades, funds and portfolio sheets (out of scope); Tot
 - Every local change is written together with an **op** (stable `opId`) into the `pending` table, in one IndexedDB transaction.
 - Sync: download the snapshot and its **ETag**. If it changed since our last sync, load it and **replay our pending ops** on top. Ops whose IDs are already in the snapshot's `appliedOps` are dropped; this makes retries after an uncertain upload idempotent.
 - Upload with **If-Match: <etag>** (or If-None-Match: * for the first save). On **412** the loop reloads and replays, up to 4 attempts. Ops are removed from `pending` only after a confirmed save.
-- Local edits to records that the other person also changed since our last sync are listed in **Review overlapping changes** (keep mine / keep theirs).
+- Each op keeps the version of the record it started from (`base`). When a newer snapshot arrives, a record is an overlapping change if the version on OneDrive differs from both that base and our own result. Clocks are not compared: an edit made offline can arrive long after it was made. Ops queued by older app versions have no base and still use the time of the last sync.
+- Overlapping changes are listed in **Review overlapping changes** (keep mine / keep theirs). Ours is in use until someone decides. The list is stored in `kv` (`sync.conflicts`), so it survives a reload. Both sides of a transfer are decided together.
 - Transient errors and 429/5xx are retried with exponential backoff, honouring Retry-After.
 - After a successful save, a dated backup is written at most daily, and the Excel reports are rebuilt and uploaded. If publishing fails, the previous report stays and publishing is retried on the next sync. The app shows the last sync time and the report revision.
 - A closed or suspended app cannot sync in the background. Sync runs on open, when the app returns to the foreground, when the device comes back online, and a few seconds after each edit.
 
-Tests in `tests/sync.test.ts` simulate a partner saving in between, an upload that succeeds but reports failure, and an overlapping edit.
+Tests in `tests/sync.test.ts` simulate a partner saving in between, an upload that succeeds but reports failure, and overlapping edits (late offline edits, deletions, transfers, wrong clocks, reloads).
 
 ## Security
 

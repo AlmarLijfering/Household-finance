@@ -23,7 +23,7 @@ import More from './pages/More';
 import Categories from './pages/Categories';
 import { DrillProvider } from './components/DrillDown';
 import Welcome from './pages/Welcome';
-import { ConflictReview } from './components/ConflictReview';
+import { ConflictReview, openConflictReview } from './components/ConflictReview';
 import { cx } from './lib/util';
 import Years from './pages/Years';
 import { SignInGate } from './components/SignInGate';
@@ -190,9 +190,9 @@ function Shell({ children }: { children: ReactNode }) {
           </div>
         ) : null}
         {!ARCHIVE_YEAR && s0.state.location && (pending > 0 || s0.phase !== 'idle' || s0.conflicts.length > 0) ?
-          <NavLink className="hf-sync" to="/settings/sync">
+          <NavLink className="hf-sync" to="/settings/sync" onClick={() => s0.conflicts.length && openConflictReview()}>
             <Icon name="cloud" size={16}/> {pending ? `Saved here · ${pending} changes waiting` : ''} {s0.phase !== 'idle' ? s0.message : ''}
-            {s0.conflicts.length ? ` · ${s0.conflicts.length} conflicts` : ''}
+            {s0.conflicts.length ? ` · ${s0.conflicts.length} overlapping change${s0.conflicts.length === 1 ? '' : 's'} to review` : ''}
           </NavLink> : null}
         {children}
       </main>

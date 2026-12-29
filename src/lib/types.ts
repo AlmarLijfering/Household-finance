@@ -347,6 +347,7 @@ export interface Op {
   opId: ID;
   sequence?: number;
   existed?: boolean;
+  base?: unknown; // the record this edit started from (null: there was none); absent on edits queued by older versions
   table: TableName;
   kind: 'put' | 'delete';
   key: ID;

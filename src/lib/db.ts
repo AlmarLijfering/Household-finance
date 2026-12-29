@@ -126,12 +126,13 @@ export async function commit(
     for (const c of changes) {
       if (c.put) {
         const rec = { ...c.put, updatedAt: at };
-        const existed = !!(await table(c.table).get(rec.id));
+        const base = (await table(c.table).get(rec.id)) ?? null; // what this edit started from
         await table(c.table).put(rec);
-        await db.pending.put({ opId: uid(), sequence: ++sequence, existed, table: c.table, kind: 'put', key: rec.id, record: rec, at, device, label });
+        await db.pending.put({ opId: uid(), sequence: ++sequence, existed: !!base, base, table: c.table, kind: 'put', key: rec.id, record: rec, at, device, label });
       } else if (c.del) {
+        const base = (await table(c.table).get(c.del)) ?? null;
         await table(c.table).delete(c.del);
-        await db.pending.put({ opId: uid(), sequence: ++sequence, table: c.table, kind: 'delete', key: c.del, at, device, label });
+        await db.pending.put({ opId: uid(), sequence: ++sequence, existed: !!base, base, table: c.table, kind: 'delete', key: c.del, at, device, label });
       }
     }
     await setKV('op.sequence', sequence);

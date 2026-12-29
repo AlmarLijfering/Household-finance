@@ -36,7 +36,7 @@ vi.mock('../src/lib/sync/graph', async () => {
   };
 });
 
-import { db, put, exportSnapshot } from '../src/lib/db';
+import { db, put, del, commit, getKV, exportSnapshot } from '../src/lib/db';
 import * as S from '../src/lib/sync/sync';
 import { createKeyring, encryptJson, decryptJson } from '../src/lib/sync/crypto';
 
@@ -123,5 +123,138 @@ describe('sync', () => {
     await S.syncNow();
     expect(remote.downloads ?? 0).toBe(d0 + 1);
     expect((await db.transactions.toArray()).some((t) => t.id === 'p9')).toBe(true);
+  });
+
+  // Overlapping changes are found by comparing versions, not clocks.
+  const remoteTx = async (id: string) => (await remoteSnapshot()).data.transactions.find((t: any) => t.id === id);
+  const mine = async (id: string, change: object) => put('transactions', { ...(await db.transactions.get(id))!, ...change });
+  const partnerEdits = (id: string, change: object, at = '2020-01-01T00:00:00.000Z') =>
+    partnerSaves((s) => Object.assign(s.data.transactions.find((t: any) => t.id === id), { updatedAt: at }, change));
+  const partnerDeletes = (id: string) => partnerSaves((s) => { s.data.transactions = s.data.transactions.filter((t: any) => t.id !== id); });
+  async function start(...rows: any[]) {
+    await S.syncNow();
+    await S.closeConflicts(S.status.conflicts);
+    await commit(rows.map((r) => ({ table: 'transactions' as const, put: r })));
+    await S.syncNow();
+    expect(S.status.conflicts).toEqual([]);
+  }
+
+  it('finds an overlapping edit that was made offline before our last sync', async () => {
+    await start(tx('c1', -5000, 'Original'));
+    await mine('c1', { payee: 'My edit' });
+    await partnerEdits('c1', { amount: -9900 }); // older time than our last sync
+    await S.syncNow();
+    expect(S.status.conflicts.map((c) => (c.remote as any).amount)).toEqual([-9900]);
+    expect((await remoteTx('c1')).payee).toBe('My edit'); // ours is used until someone decides
+    await S.keepTheirs(S.status.conflicts[0]);
+    await S.syncNow();
+    expect((await remoteTx('c1')).amount).toBe(-9900);
+    expect((await remoteTx('c1')).payee).toBe('Original');
+    expect(S.status.conflicts).toEqual([]);
+  });
+
+  it('a fast partner clock or an equal edit is not an overlapping change', async () => {
+    await start(tx('c2', -100, 'A'), tx('c3', -100, 'A'));
+    await partnerEdits('c2', { payee: 'B' }, '2099-01-01T00:00:00.000Z');
+    await S.syncNow();
+    await mine('c2', { payee: 'C' }); // starts from the partner's version
+    await mine('c3', { payee: 'Same' });
+    await partnerEdits('c3', { payee: 'Same' });
+    await S.syncNow();
+    expect(S.status.conflicts).toEqual([]);
+    expect((await remoteTx('c2')).payee).toBe('C');
+  });
+
+  it('several edits to one record give one conflict, showing the latest edit', async () => {
+    await start(tx('c4', -100, 'A'));
+    await mine('c4', { payee: 'First' });
+    await mine('c4', { payee: 'Second' });
+    await partnerEdits('c4', { payee: 'Theirs' });
+    await S.syncNow();
+    expect(S.status.conflicts.map((c) => (c.op.record as any).payee)).toEqual(['Second']);
+  });
+
+  it('a deletion against an edit is offered for review, both ways', async () => {
+    await start(tx('c5', -100, 'A'), tx('c6', -100, 'A'));
+    await mine('c5', { payee: 'Mine' });
+    await del('transactions', 'c6');
+    await partnerDeletes('c5');
+    await partnerEdits('c6', { payee: 'Theirs' });
+    await S.syncNow();
+    const by = (id: string) => S.status.conflicts.find((c) => c.op.key === id)!;
+    expect(S.status.conflicts).toHaveLength(2);
+    expect(by('c5').remote).toBeNull();
+    await S.keepTheirs(by('c5'));
+    await S.keepTheirs(by('c6'));
+    await S.syncNow();
+    expect(await remoteTx('c5')).toBeUndefined();
+    expect((await remoteTx('c6')).payee).toBe('Theirs');
+  });
+
+  it('open conflicts survive a reload and are not raised again once decided', async () => {
+    await start(tx('c7', -100, 'A'));
+    await mine('c7', { payee: 'Mine' });
+    await partnerEdits('c7', { payee: 'Theirs' });
+    await S.syncNow();
+    S.status.conflicts = []; // what a reload does to memory
+    await S.loadState();
+    expect(S.status.conflicts.map((c) => c.op.key)).toEqual(['c7']);
+    await S.syncNow();
+    expect(S.status.conflicts).toHaveLength(1);
+    await S.dismissConflict(S.status.conflicts[0]);
+    await S.loadState();
+    expect(S.status.conflicts).toEqual([]);
+    await partnerEdits('t1', { payee: 'Something else' });
+    await S.syncNow();
+    expect(S.status.conflicts).toEqual([]);
+    expect((await remoteTx('c7')).payee).toBe('Mine');
+  });
+
+  it('a conflict the other person settles since then is dropped', async () => {
+    await start(tx('c8', -100, 'A'));
+    await mine('c8', { payee: 'Mine' });
+    await partnerEdits('c8', { payee: 'Theirs' });
+    await S.syncNow();
+    expect(S.status.conflicts).toHaveLength(1);
+    await partnerEdits('c8', { payee: 'Agreed' });
+    await S.syncNow();
+    expect(S.status.conflicts).toEqual([]);
+    expect(await getKV('sync.conflicts')).toEqual([]);
+    expect((await db.transactions.get('c8'))!.payee).toBe('Agreed');
+  });
+
+  it('an uncertain upload followed by another edit is not a conflict with ourselves', async () => {
+    await start(tx('c9', -100, 'A'));
+    await mine('c9', { payee: 'One' });
+    remote.failNextAfterWrite = true;
+    await S.syncNow();
+    await mine('c9', { payee: 'Two' });
+    await S.syncNow();
+    expect(S.status.conflicts).toEqual([]);
+    expect((await remoteTx('c9')).payee).toBe('Two');
+  });
+
+  it('keeping their version of a transfer restores both sides', async () => {
+    const legs = [{ ...tx('l1', -100, 'T'), transferId: 'x' }, { ...tx('l2', 100, 'T'), transferId: 'x' }];
+    await start(...legs);
+    await commit([{ table: 'transactions', put: { ...legs[0], amount: -300 } }, { table: 'transactions', put: { ...legs[1], amount: 300 } }]);
+    await partnerEdits('l2', { status: 'cleared' }); // the partner touched one side only
+    await S.syncNow();
+    expect(S.status.conflicts).toHaveLength(2);
+    await S.keepTheirs(S.status.conflicts[0]);
+    await S.syncNow();
+    expect([(await remoteTx('l1')).amount, (await remoteTx('l2')).amount]).toEqual([-100, 100]);
+    expect((await remoteTx('l2')).status).toBe('cleared');
+    expect(S.status.conflicts).toEqual([]);
+  });
+
+  it('edits queued by an older app version still use the time of the last sync', async () => {
+    await start(tx('d1', -100, 'A'), tx('d2', -100, 'A'));
+    await mine('d1', { payee: 'Mine' });
+    await mine('d2', { payee: 'Mine' });
+    for (const op of await db.pending.toArray()) { delete op.base; await db.pending.put(op); }
+    await partnerEdits('d1', { payee: 'Theirs' }, new Date(Date.now() + 1000).toISOString());
+    await S.syncNow();
+    expect(S.status.conflicts.map((c) => c.op.key)).toEqual(['d1']);
   });
 });

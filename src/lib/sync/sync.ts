@@ -1,7 +1,7 @@
 // OneDrive sync: one authoritative encrypted snapshot, conditional writes, op replay.
 import { TABLES } from '../types';
 import { deviceId } from '../util';
-import { db, del, put, exportSnapshot, loadSnapshot, applyOps, getKV, setKV } from '../db';
+import { db, commit, exportSnapshot, loadSnapshot, applyOps, getKV, setKV } from '../db';
 import type { Op, Snapshot } from '../types';
 import { decryptJson, encryptJson, type Envelope, type Keyring } from './crypto';
 import { buildModel, DEFAULT_SETTINGS } from '../calc/model';
@@ -27,10 +27,14 @@ export interface SyncState {
   reportError?: string;
 }
 
+/** Open conflicts are stored, so they survive a reload until someone decides. */
+const CONFLICTS = 'sync.conflicts';
+
 export type Phase = 'idle' | 'syncing' | 'publishing' | 'offline' | 'error' | 'locked' | 'signed-out' | 'not-set-up';
 export interface Conflict {
   op: Op;
-  remote: unknown; // the version on OneDrive that the local edit replaced
+  remote: unknown; // the version on OneDrive that the local edit replaced (null: deleted there)
+  transferId?: string; // both sides of a transfer are decided together
 }
 
 type Listener = () => void;
@@ -84,7 +88,7 @@ export async function forgetKey() {
 
 export async function loadState(): Promise<SyncState> {
   const s = (await getKV<SyncState>('sync.state')) ?? { revision: 0, appliedOps: [] };
-  emit({ state: s });
+  emit({ state: s, conflicts: (await getKV<Conflict[]>(CONFLICTS)) ?? [] });
   return s;
 }
 async function saveState(s: SyncState) {
@@ -167,7 +171,6 @@ async function syncOnce(opts: { publish?: () => Promise<void> }) {
       const captured = await db.transaction('rw', db.tables, async () => {
         let ops = await db.pending.orderBy('at').toArray();
         ops.sort((a, b) => (a.sequence ?? 0) - (b.sequence ?? 0));
-        const conflicts: Conflict[] = [];
         const incoming = remote?.snapshot;
         if (incoming) {
           validateSnapshot(incoming);
@@ -181,24 +184,28 @@ async function syncOnce(opts: { publish?: () => Promise<void> }) {
             droppedForClosed += stale.length;
             ops = ops.filter(o => !stale.includes(o));
           }
-          conflicts.push(...findConflicts(incoming, ops, state.lastSyncAt));
+          const found = findConflicts(incoming, ops, state.lastSyncAt);
           await loadSnapshot(incoming);
           await applyOps(ops);
+          await rebasePending(incoming, ops);
+          if (found.length) {
+            const isNew = new Set(found.map(c => recordKey(c.op)));
+            await setKV(CONFLICTS, [...(await getKV<Conflict[]>(CONFLICTS) ?? []).filter(c => !isNew.has(recordKey(c.op))), ...found]);
+          }
           await db.pending.bulkDelete([...done, ...stale].map(o => o.opId));
         }
+        await refreshConflicts(ops);
         const revision = incoming?.revision ?? state.revision;
         const applied = incoming?.appliedOps ?? state.appliedOps;
         const ids = ops.map(o => o.opId);
         const resave = await getKV<string>('sync.resave');
         const snapshot = ids.length || !remote || resave
           ? await exportSnapshot(revision + 1, [...applied, ...ids]) : null;
-        return { snapshot, ids, conflicts, revision, applied, resave };
+        return { snapshot, ids, revision, applied, resave };
       });
-      const { snapshot: snap, ids, conflicts, revision, applied } = captured;
-      if (conflicts.length) {
-        const unique = new Map([...status.conflicts, ...conflicts].map(c => [c.op.opId, c]));
-        emit({ conflicts: [...unique.values()] });
-      }
+      const { snapshot: snap, ids, revision, applied } = captured;
+      const open = (await getKV<Conflict[]>(CONFLICTS)) ?? [];
+      if (open.length || status.conflicts.length) emit({ conflicts: open });
       if (remote) {
         state.etag = remote.etag;
         state.revision = revision;
@@ -260,31 +267,118 @@ async function finishSync() {
   emit({ phase: 'idle', message: status.conflicts.length ? 'Review overlapping changes' : 'Up to date' });
 }
 
-/** Local edits to records that someone else also changed since our last sync. */
-function findConflicts(remote: Snapshot, mine: Op[], since?: string): Conflict[] {
-  if (!since) return [];
-  const out: Conflict[] = [];
-  const created = new Set<string>();
-  for (const op of mine) {
-    const id = op.table + '/' + op.key;
-    if (op.existed === false) created.add(id);
-    const rows = (remote.data as any)[op.table] as Array<{ id: string; updatedAt?: string }> | undefined;
-    const r = rows?.find((x) => x.id === op.key);
-    if (!r && op.existed && !created.has(id)) out.push({ op, remote: null });
-    if (r && r.updatedAt && r.updatedAt > since) out.push({ op, remote: r });
+const recordKey = (op: Pick<Op, 'table' | 'key'>) => op.table + '/' + op.key;
+
+/** Same content, whatever the order of the fields; the time of saving does not count. */
+export function sameRecord(a: unknown, b: unknown): boolean {
+  const plain = (v: any): any =>
+    Array.isArray(v) ? v.map((x) => plain(x) ?? null)
+      : v && typeof v === 'object' ? Object.fromEntries(Object.keys(v).filter((k) => v[k] !== undefined).sort().map((k) => [k, plain(v[k])]))
+        : v;
+  const text = (v: any) => (v ? JSON.stringify(plain({ ...v, updatedAt: undefined })) : 'null');
+  return text(a) === text(b);
+}
+
+function remoteRecords(remote: Snapshot) {
+  const maps = new Map<string, Map<string, any>>();
+  return (op: Pick<Op, 'table' | 'key'>): any => {
+    let m = maps.get(op.table);
+    if (!m) maps.set(op.table, (m = new Map(((remote.data as any)[op.table] ?? []).map((r: any) => [r.id, r]))));
+    return m.get(op.key) ?? null;
+  };
+}
+
+/** Pending edits per record, oldest first. */
+function byRecord(ops: Op[]): Map<string, Op[]> {
+  const out = new Map<string, Op[]>();
+  for (const op of ops) {
+    const list = out.get(recordKey(op));
+    if (list) list.push(op);
+    else out.set(recordKey(op), [op]);
   }
   return out;
 }
 
+/**
+ * Records changed here and by someone else. The version on OneDrive is compared with the version
+ * our first pending edit started from, never with the clock: an edit made offline can arrive long
+ * after it was made, and the clocks of two devices differ.
+ */
+function findConflicts(remote: Snapshot, mine: Op[], since?: string): Conflict[] {
+  const out: Conflict[] = [];
+  const rest: Conflict[] = []; // changed only here
+  const theirs = remoteRecords(remote);
+  for (const list of byRecord(mine).values()) {
+    const first = list[0];
+    const last = list[list.length - 1];
+    const r = theirs(first);
+    const ids = [last.record, first.base, r].map((x: any) => x?.transferId as string | undefined);
+    const c: Conflict = { op: last, remote: r, transferId: ids.find(Boolean) };
+    if (sameRecord(r, last.kind === 'put' ? last.record : null)) continue; // both ended up with the same
+    if (first.base !== undefined) {
+      if (sameRecord(r, first.base)) {
+        rest.push(c); // nobody else touched it
+        continue;
+      }
+    } else {
+      // queued by an earlier version of the app, without the version it started from
+      if (!since || !(r ? r.updatedAt && r.updatedAt > since : first.existed)) continue;
+    }
+    out.push(c);
+  }
+  // Both sides of a transfer go together, or "keep theirs" would leave the two sides with different amounts.
+  const transfers = new Set(out.map((c) => c.transferId).filter(Boolean));
+  return [...out, ...rest.filter((c) => c.transferId && transfers.has(c.transferId))];
+}
+
+/** From now on the pending edits start from the version just received (and already reviewed). */
+async function rebasePending(remote: Snapshot, ops: Op[]) {
+  const theirs = remoteRecords(remote);
+  const next = [...byRecord(ops).values()].map(([first]) => {
+    first.base = theirs(first);
+    first.existed = !!first.base;
+    return first;
+  });
+  if (next.length) await db.pending.bulkPut(next);
+}
+
+/** Keep open conflicts in step: show our latest edit, and drop those the other person has settled since. */
+async function refreshConflicts(ops: Op[]) {
+  const open = await getKV<Conflict[]>(CONFLICTS);
+  if (!open?.length) return;
+  const pending = byRecord(ops);
+  const next: Conflict[] = [];
+  for (const c of open) {
+    const mine = pending.get(recordKey(c.op));
+    if (mine) next.push({ ...c, op: mine[mine.length - 1] });
+    else {
+      const now = await (db as any)[c.op.table].get(c.op.key);
+      if (sameRecord(now, c.op.kind === 'put' ? c.op.record : null)) next.push(c);
+    }
+  }
+  await setKV(CONFLICTS, next);
+}
+
+/** The conflicts decided together with this one: both sides of a transfer. */
+export const conflictGroup = (c: Conflict, all = status.conflicts) =>
+  c.transferId ? all.filter((x) => x.transferId === c.transferId) : [c];
+
 /** Keep the other person's version of a conflicting record instead of ours. */
 export async function keepTheirs(c: Conflict) {
-  if (c.remote) await put(c.op.table, c.remote as any, 'Kept version from OneDrive');
-  else await del(c.op.table, c.op.key, 'Kept deletion from OneDrive');
-  dismissConflict(c);
+  const group = conflictGroup(c);
+  await commit(group.map((x) => (x.remote ? { table: x.op.table, put: x.remote } : { table: x.op.table, del: x.op.key })), 'Kept version from OneDrive');
+  await closeConflicts(group);
 }
-export function dismissConflict(c: Conflict) {
-  const conflicts = status.conflicts.filter((x) => x.op.opId !== c.op.opId);
-  emit({ conflicts, ...(!conflicts.length && status.message==='Review overlapping changes' ? {message:'Review complete'} : {}) });
+export const dismissConflict = (c: Conflict) => closeConflicts(conflictGroup(c));
+/** Mark conflicts as decided. */
+export async function closeConflicts(done: Conflict[]) {
+  const keys = new Set(done.map((c) => recordKey(c.op)));
+  const conflicts = await db.transaction('rw', db.kv, async () => {
+    const left = (await getKV<Conflict[]>(CONFLICTS) ?? []).filter((c) => !keys.has(recordKey(c.op)));
+    await setKV(CONFLICTS, left);
+    return left;
+  });
+  emit({ conflicts, ...(!conflicts.length && status.message === 'Review overlapping changes' ? { message: 'Review complete' } : {}) });
 }
 
 async function maybeBackup(loc: Location, state: SyncState, body: Blob) {
@@ -359,8 +453,9 @@ async function replaceHousehold(state: SyncState, snap: Snapshot) {
       await setKV('restore.previous', await exportSnapshot(0, []));
       await loadSnapshot(snap);
       await db.pending.clear();
-      await db.kv.bulkDelete(['sync.source', 'sync.resave']);
+      await db.kv.bulkDelete(['sync.source', 'sync.resave', CONFLICTS]);
     });
+    emit({ conflicts: [] });
     return;
   }
   const key = dataKey, ring = keyring;
@@ -393,8 +488,10 @@ async function replaceHousehold(state: SyncState, snap: Snapshot) {
       // Commits made during the PUT are newer than the restore and stay queued.
       const edits = await db.pending.orderBy('at').toArray();
       await loadSnapshot(next);
-      await db.kv.delete('sync.resave');
-      await applyOps(edits.sort((a,b) => (a.sequence ?? 0) - (b.sequence ?? 0)));
+      await db.kv.bulkDelete(['sync.resave', CONFLICTS]);
+      edits.sort((a,b) => (a.sequence ?? 0) - (b.sequence ?? 0));
+      await applyOps(edits);
+      await rebasePending(next, edits);
       await setKV('sync.state', updated);
       return edits.length;
     });
@@ -427,8 +524,9 @@ export async function connectLocation(loc: Location) {
 export async function disconnect() {
   const s = await loadState();
   await forgetKey();
+  await db.kv.delete(CONFLICTS);
   await saveState({ revision: s.revision, appliedOps: [] });
-  emit({ phase: 'not-set-up', message: 'OneDrive sync is not set up' });
+  emit({ conflicts: [], phase: 'not-set-up', message: 'OneDrive sync is not set up' });
 }
 
 export async function readKeyring(loc: Location): Promise<{ ring: Keyring; etag: string } | null> {
