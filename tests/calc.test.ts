@@ -98,7 +98,7 @@ describe('month-aware balance, category scope, drill-down', () => {
   const gi = { id: 'gi', code: 'IC', name: 'Income', kind: 'income', sort: 0, updatedAt: '' };
   const acc = { id: 'a', code: 'CUR001', name: 'A', type: 'current', currency: 'RON', openingBalance: 100000, openingDate: '2020-01-01', sort: 0, updatedAt: '' };
   const res = { id: 'r', code: 'RES001', name: 'Fund', type: 'reserve', currency: 'RON', openingBalance: 0, openingDate: '2020-01-01', sort: 1, updatedAt: '' };
-  const cm = currentMonth();
+  const cm = currentBudgetMonth(base());
   const prev = shiftMonth(cm, -1);
   const m = base({
     groups: [g, gi],
@@ -144,7 +144,7 @@ describe('month-aware balance, category scope, drill-down', () => {
   });
 });
 
-import { ruleStart, monthOfDate, weekOfPeriod, periodEnd } from '../src/lib/calc/period';
+import { currentBudgetMonth, ruleStart, monthOfDate, weekOfPeriod, periodEnd } from '../src/lib/calc/period';
 import { historyFor } from '../src/lib/calc/recurring';
 
 describe('budget months in whole weeks', () => {

@@ -6,7 +6,8 @@ import { AmountInput, Field, Money, Seg, useToast } from '../components/ui';
 import { BalanceChart } from '../components/charts';
 import { put, ARCHIVE_YEAR } from '../lib/db';
 import { fmtDate, parseISO, today, MONTHS } from '../lib/util';
-import { isSpendable } from '../lib/calc/model';
+import { excludedInMonth, isSpendable } from '../lib/calc/model';
+import { currentBudgetMonth } from '../lib/calc/period';
 import type { Account } from '../lib/types';
 
 function Threshold({ account }: { account: Account }) {
@@ -37,6 +38,7 @@ export default function CashCalendar() {
   const account = m.accountById.get(accountId);
   const selected = c.rows.find(d=>d.date===picked) ?? c.firstShort ?? c.rows.find(d=>d.items.length) ?? c.rows[0];
   const base = m.settings.baseCurrency;
+  const excluded = excludedInMonth(m, a => accountId ? a.id===accountId : isSpendable(a), currentBudgetMonth(m));
   const offset = (parseISO(start).getDay()+6)%7;
   const warnings = useMemo(()=>m.accounts.filter(a=>isSpendable(a) && !a.archived)
     .map(a=>({a, first:cashCalendar(m,a.id,start).firstShort})).filter(x=>x.first),[m,start]);
@@ -58,7 +60,7 @@ export default function CashCalendar() {
         <span className="small muted">Select one account to set its warning threshold.</span>}
     </div>
     <div className="hf-stats">
-      <div><small>Today’s balance</small><strong><Money v={c.opening}/></strong>Includes today’s bookings</div>
+      <div><small>Today’s balance</small><strong><Money v={c.opening}/></strong>Includes today’s bookings{excluded ? <> · without <Money v={excluded}/> left out of budgeting</> : null}</div>
       <div><small>Lowest in 35 days</small><strong><Money v={c.low35.balance}/></strong>
         on {fmtDate(c.low35.date)} · {c.payday ? <>before income on {fmtDate(c.payday)} <Money v={c.low.balance}/></> : 'no income scheduled'}</div>
       <div><small>End of 35 days</small><strong><Money v={c.rows[34].balance}/></strong>Minimum <Money v={c.buffer}/></div>

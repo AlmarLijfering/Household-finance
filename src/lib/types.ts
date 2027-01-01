@@ -21,6 +21,9 @@ export interface Account {
   minimumBalance?: number; // cash calendar warning threshold, native currency // optional savings target, minor units
   statementBalance?: number; // last known bank balance (from "Actual Amount" in Excel)
   statementDate?: ISODate;
+  /** Part of the balance left out of budgeting, forecast and cash planning (minor units). The real balance is unchanged. */
+  excludedAmount?: number;
+  excludedFrom?: MonthKey; // first budget month it is left out of, so earlier months keep their figures
   archived?: boolean;
   sort: number;
   updatedAt: string;

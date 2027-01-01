@@ -9,7 +9,7 @@ import { useTxEditor } from '../App';
 import { put } from '../lib/db';
 import { fmtDate, today, sum } from '../lib/util';
 import type { Account } from '../lib/types';
-import { AccountForm } from './Accounts';
+import { AccountForm, ExcludedField } from './Accounts';
 
 /** How far the app's balance is from the bank balance you entered (on that date). */
 export function bankDifference(m: ReturnType<typeof useModel>, a: Account): number | null {
@@ -92,6 +92,11 @@ export default function Register() {
               `today, ${fmtDate(now, true)}`
             )}
           </div>
+          {acc.excludedAmount ? (
+            <div className="small muted">
+              <Money v={balance - acc.excludedAmount} cur={acc.currency} /> counts in budgeting · <Money v={acc.excludedAmount} cur={acc.currency} /> left out
+            </div>
+          ) : null}
         </div>
         <div>
           <div className="k-label">Bank balance</div>
@@ -180,6 +185,7 @@ export function BankBalanceForm({ account, onClose }: { account: Account; onClos
   const toast = useToast();
   const [date, setDate] = useState(today());
   const [bal, setBal] = useState(account.statementBalance ?? accountBalance(m, account.id, today()));
+  const [excluded, setExcluded] = useState(account); // only its amount left out of budgeting is edited here
   const appOnDate = balanceOnBankDate(m, account, date); // null: too far back in a closed year
   return (
     <Modal
@@ -197,7 +203,7 @@ export function BankBalanceForm({ account, onClose }: { account: Account; onClos
           <button
             className="btn primary"
             onClick={async () => {
-              await put('accounts', { ...account, statementBalance: bal, statementDate: date }, 'Bank balance');
+              await put('accounts', { ...account, excludedAmount: excluded.excludedAmount, excludedFrom: excluded.excludedFrom, statementBalance: bal, statementDate: date }, 'Bank balance');
               toast(bal === appOnDate ? 'Bank balance saved — matches the app' : 'Bank balance saved');
               onClose();
             }}
@@ -220,6 +226,7 @@ export function BankBalanceForm({ account, onClose }: { account: Account; onClos
         <Field label="On date">
           <input className="input" type="date" value={date} onChange={(e) => setDate(e.target.value)} />
         </Field>
+        <ExcludedField account={excluded} balance={bal} onChange={setExcluded} />
       </div>
       <p className="small" style={{ marginTop: 12 }}>
         {appOnDate == null ? 'That date is in a closed year, so the app cannot compare it. Use a more recent date.' : <>App balance on that date: <Money v={appOnDate} cur={account.currency} /></>}

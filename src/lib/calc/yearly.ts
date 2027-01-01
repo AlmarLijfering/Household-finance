@@ -1,5 +1,5 @@
 import type { YearlyItem, Transaction } from '../types';
-import { accountBalance, lines, toBase, type Model, type Line } from './model';
+import { countedBalance, lines, toBase, type Model, type Line } from './model';
 import { sum } from '../util';
 import { occurrences } from './recurring';
 
@@ -52,7 +52,7 @@ export function yearlyPlan(m: Model, year: number, todayIso: string) {
     return { item, items: group, estimated, paid, linked, source, actual, remainder, status };
   });
   const acc = fund?.accountId ? m.accountById.get(fund.accountId) : undefined;
-  const fundBalance = acc ? toBase(m, accountBalance(m, acc.id, todayIso), acc.currency, todayIso) : 0;
+  const fundBalance = acc ? toBase(m, countedBalance(m, acc.id, todayIso), acc.currency, todayIso) : 0;
   const cm = todayIso.slice(0, 7);
   const monthsLeft = cm.startsWith(String(year)) ? 12 - Number(cm.slice(5, 7)) : cm < `${year}-01` ? 12 : 0;
   const contributions = (fund?.monthlyContribution ?? 0) * monthsLeft;

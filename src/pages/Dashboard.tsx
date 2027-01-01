@@ -1,7 +1,7 @@
 import { useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useModel } from '../lib/useModel';
-import { balancesByAccount, isReserve, isSpendable, toBase } from '../lib/calc/model';
+import { balancesByAccount, excludedInMonth, isReserve, isSpendable, toBase } from '../lib/calc/model';
 import { balanceHistory, cashFlow, spendingByCategory } from '../lib/calc/reports';
 import { upcoming, draftFor } from '../lib/calc/recurring';
 import { useTxEditor } from '../App';
@@ -29,6 +29,7 @@ export default function Dashboard({planning = false}: {planning?: boolean}) {
   const flagged = review.earmarks.length;
   const mb = review.budget;
   const day = today();
+  const excluded = excludedInMonth(m, isSpendable, month);
   const calendar = useMemo(()=>cashCalendar(m,'',day),[m,day]);
   const bank = totalBase(m,a=>a.type==='current',day);
   const recent = useMemo(()=>m.transactions.filter(t=>t.date<=day && !(t.transferId && t.amount>0))
@@ -78,7 +79,7 @@ export default function Dashboard({planning = false}: {planning?: boolean}) {
           <div className="hf-figure"><Money v={mb.runway.free}/> <small>{m.settings.baseCurrency}</small></div>
           <Link to="/review">Explain balance changes →</Link></div>
         <div className="hf-math">
-          <div><span>Available for this budget month</span><Money v={mb.runway.available}/></div>
+          <div><span>Available for this budget month{excluded ? <> · <Money v={excluded}/> left out</> : null}</span><Money v={mb.runway.available}/></div>
           <div><span>Income still expected</span><Money sign v={mb.runway.incomeToCome}/></div>
           <div><span>Still to pay or set aside</span><Money v={-mb.runway.costsToPay}/></div>
         </div>

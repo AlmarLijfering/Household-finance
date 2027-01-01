@@ -21,6 +21,7 @@ Static hosting serves the app shell. MSAL handles delegated sign-in with persona
 
 - Money is stored as **integer minor units** in the account's currency. Reports convert to the base currency (RON) with the BNR rate on or before the date.
 - **Account**: `current | cash | reserve | savings`, keeping the workbook code (CUR001, RES003…), plus opening balance and the last bank balance entered.
+- An account can have an **amount left out of budgeting** (`excludedAmount`). It is a fixed amount taken off in Budget, the overview projection, Household review, Forecast, Daily cash flow, and the yearly fund and funding planner (`monthBalance`, `countedBalance`). The register, bank comparison, net worth, Reports and balance history keep the full balance. Budget months before `excludedFrom` are not affected. If the balance drops below the amount, the counted part goes negative.
 - **Category** belongs to a **group** with a kind: Income (IC), Planned costs (PC), Reservations (RE), Unplanned costs (UC), Yearly expenses (YE), Paid from reserves (DIV), Transfers, Opening balances. The budget **section** (Bucharest, Floresti, Joshua…) and the rollover setting live on the category.
 - **Transaction**: signed amount, payee, memo, category *or* splits, status (uncleared/cleared/reconciled). A **transfer** is two transactions sharing `transferId`. Only the outgoing side may carry a category; setting money aside into Taxes uses RE011, which is how the workbook counted reservations.
 - **BudgetLine**: month, category, optional label and week (1–5), baseline, estimate, closed.

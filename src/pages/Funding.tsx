@@ -27,7 +27,7 @@ export default function Funding() {
       <span className="muted">{plan.account?.name ?? 'No fund linked'} · {plan.months} contributions left</span></div>
     {!plan.account && <p className="notice">The starting balance is zero. <Link to="/yearly" state={{year}}>Link a fund in Yearly expenses</Link> to use its balance.</p>}
     <div className="hf-stats">
-      <div><small>In the fund now</small><strong><Money v={plan.opening}/></strong>Monthly plan <Money v={plan.configured}/></div>
+      <div><small>In the fund now</small><strong><Money v={plan.opening}/></strong>Monthly plan <Money v={plan.configured}/>{plan.account?.excludedAmount ? <> · <Money v={plan.account.excludedAmount} cur={plan.account.currency}/> left out</> : null}</div>
       <div><small>Required monthly</small><strong><Money v={suggested.required}/></strong>
         {suggested.immediate>0 ? <>Plus <Money v={suggested.immediate}/> needed now</> : <>Extra each month <Money v={Math.max(0,suggested.required-plan.configured)}/></>}</div>
       <div><small>Projected year end</small><strong><Money v={plan.end} tone/></strong>{plan.firstShort?'Shortfall before year end':'All listed dates covered'}</div>

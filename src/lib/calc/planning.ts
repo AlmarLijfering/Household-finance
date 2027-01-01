@@ -1,6 +1,6 @@
 import type { Account, ReviewSnapshot } from '../types';
 import { addDays, addMonths, fmtDate, nowIso, sum, today } from '../util';
-import { accountBalance, categoryLabel, isSpendable, toBase, txBase, type Model } from './model';
+import { categoryLabel, countedBalance, excludedFor, isSpendable, toBase, txBase, type Model } from './model';
 import { computeMonth } from './budget';
 import { historyFor, isRecurringActive, upcoming } from './recurring';
 import { annualDues, annualSchedule } from './yearly';
@@ -28,10 +28,10 @@ export function cashCalendar(m: Model, accountId = '', start = today(), days = 3
     if (ids.has(event.accountId) && event.date >= start && event.date <= end) events.push(event);
   }
   const native = (a: Account, amount: number, date: string) => toBase(m, amount, a.currency, date);
-  const opening = sum(accounts.map(a => native(a, accountBalance(m, a.id, start), start)));
+  const opening = sum(accounts.map(a => native(a, countedBalance(m, a.id, start), start)));
   const buffer = sum(accounts.map(a => native(a, a.minimumBalance ?? 0, start)));
   for (const a of accounts) if (a.openingDate > start)
-    add({date:a.openingDate, accountId:a.id, amount:native(a,a.openingBalance,a.openingDate), kind:'booking', label:'Opening balance', transfer:true, link:'/accounts/'+a.id});
+    add({date:a.openingDate, accountId:a.id, amount:native(a,a.openingBalance-(a.excludedAmount ?? 0),a.openingDate), kind:'booking', label:'Opening balance', transfer:true, link:'/accounts/'+a.id});
   for (const t of m.transactions) {
     if (t.date <= start) continue; // today's entries are already in the opening balance
     add({ date:t.date, accountId:t.accountId, amount:txBase(m,t), kind:'booking',
@@ -85,7 +85,7 @@ export function cashCalendar(m: Model, accountId = '', start = today(), days = 3
 export function fundingPlan(m: Model, year: number, asOf = today(), override?: number, extraNow = 0) {
   const fund = m.yearlyFunds.find(f=>f.year===year);
   const account = fund?.accountId ? m.accountById.get(fund.accountId) : undefined;
-  const opening = account ? toBase(m,accountBalance(m,account.id,asOf),account.currency,asOf) : 0;
+  const opening = account ? toBase(m,countedBalance(m,account.id,asOf),account.currency,asOf) : 0;
   const configured = fund?.monthlyContribution ?? 0;
   const monthly = override ?? configured;
   const first = addMonths(asOf.slice(0,7)+'-01',1);
@@ -138,8 +138,10 @@ export function reviewMonth(m:Model,month:string,asOf=today()) {
   // Show both the posted payment and the released commitment, which can cancel out.
   const current = budget.start.when==='current' || budget.start.when==='past';
   if (current) {
-    for (const a of m.accounts.filter(a=>isSpendable(a) && !a.archived && a.openingDate<=end))
+    for (const a of m.accounts.filter(a=>isSpendable(a) && !a.archived && a.openingDate<=end)) {
       add('opening/'+a.id, a.name+' · opening amount',toBase(m,a.openingBalance,a.currency,end),'/accounts/'+a.id);
+      add('excluded/'+a.id, a.name+' · left out of budgeting',-excludedFor(m,a,month),'/accounts/'+a.id);
+    }
     for(const t of m.transactions) {
       const a=m.accountById.get(t.accountId);
       if(!a || a.archived || !isSpendable(a) || txMonth(m,t)>month) continue;

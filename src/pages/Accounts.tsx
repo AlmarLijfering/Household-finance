@@ -1,13 +1,28 @@
 import { useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { useModel } from '../lib/useModel';
-import { balancesByAccount, hasRate, isReserve, isSpendable, toBase } from '../lib/calc/model';
+import { accountBalance, balancesByAccount, hasRate, isReserve, isSpendable, toBase, withExcluded } from '../lib/calc/model';
 import { Field, Icon, Modal, Money, AmountInput, useToast } from '../components/ui';
 import { MissingRates } from '../components/MissingRates';
 import { put } from '../lib/db';
 import type { Account, AccountType } from '../lib/types';
 import { BankBalanceForm, bankDifference, bookedSinceBank } from './Register';
-import { today, uid, sum } from '../lib/util';
+import { fmtMoney, monthLabel, today, uid, sum } from '../lib/util';
+import { currentBudgetMonth } from '../lib/calc/period';
+
+/** Part of the balance that budgeting ignores. `balance` is the full balance, when known. */
+export function ExcludedField({ account, balance, onChange }: { account: Account; balance?: number; onChange: (a: Account) => void }) {
+  const month = currentBudgetMonth(useModel());
+  const v = account.excludedAmount ?? 0;
+  const help = v
+    ? `${balance != null ? `${fmtMoney(balance - v)} of ${fmtMoney(balance)} ${account.currency} counts. ` : ''}Left out from ${monthLabel(account.excludedFrom ?? month)} on.`
+    : 'Money in this account that the budget, forecast and cash planning should ignore. The account balance stays the same.';
+  return (
+    <Field label="Not counted in budgeting" help={help} className="full">
+      <AmountInput value={v} onChange={(x) => onChange(withExcluded(account, x, month))} />
+    </Field>
+  );
+}
 
 export function AccountForm({ initial, onClose }: { initial?: Account; onClose: () => void }) {
   const m = useModel();
@@ -70,6 +85,7 @@ export function AccountForm({ initial, onClose }: { initial?: Account; onClose: 
         <Field label="Opening date">
           <input className="input" type="date" value={a.openingDate} onChange={(e) => set({ openingDate: e.target.value })} />
         </Field>
+        <ExcludedField account={a} balance={initial ? accountBalance(m, a.id, today()) - initial.openingBalance + a.openingBalance : a.openingBalance} onChange={setA} />
         <Field label="Code" help="Kept from your workbook (CUR001, RES003…)">
           <input className="input" value={a.code} onChange={(e) => set({ code: e.target.value })} />
         </Field>
@@ -151,6 +167,7 @@ export default function Accounts() {
                         {a.code} · {a.type === 'current' ? 'Current account' : a.type === 'cash' ? 'Cash' : a.type === 'reserve' ? a.purpose || 'Reserve fund' : 'Savings'}
                         {a.statementDate ? ` · bank balance of ${a.statementDate.slice(8, 10)}.${a.statementDate.slice(5, 7)}` : ''}
                         {later.get(a.id) ? ` · ${later.get(a.id)} booking${later.get(a.id) === 1 ? '' : 's'} dated later, not in this balance` : ''}
+                        {a.excludedAmount ? <> · <Money v={(bal.get(a.id) ?? 0) - a.excludedAmount} /> counts in budgeting</> : null}
                       </div>
                     </div>
                     {stmtDiff != null && stmtDiff !== 0 ? <span className="badge warn" title="The bank balance you entered differs from the app">Bank differs by <Money v={-stmtDiff} sign /></span> : since ? <span className="badge warn" title={`${since.n} booking${since.n === 1 ? '' : 's'} after the bank balance you entered: enter today's bank balance to check`}>Check bank balance</span> : stmtDiff === 0 ? <span className="badge good desk-only">Matches bank</span> : null}

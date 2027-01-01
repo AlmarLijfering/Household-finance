@@ -123,7 +123,7 @@ export default function Yearly() {
         <div>
           <div className="k-label">In the fund now</div>
           <div className="k-val"><Money v={p.fundBalance} /></div>
-          <div className="small muted">{p.account?.name ?? 'No account linked'}</div>
+          <div className="small muted">{p.account?.name ?? 'No account linked'}{p.account?.excludedAmount ? <> · <Money v={p.account.excludedAmount} cur={p.account.currency} /> left out</> : null}</div>
         </div>
         <div>
           <div className="k-label">Contributions still to come</div>

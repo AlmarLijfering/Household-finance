@@ -8,13 +8,13 @@ import { AmountInput, Field, Icon, Meter, Modal, Money, Seg, useToast, Confirm }
 import { CategorySelect } from '../components/TxEditor';
 import { MissingRates } from '../components/MissingRates';
 import { Runway } from '../components/Runway';
-import { monthLabel, shiftMonth, uid, sum, MONTHS, cx, fmtDate, addDays, daysBetween } from '../lib/util';
+import { fmtMoney, monthLabel, shiftMonth, uid, sum, MONTHS, cx, fmtDate, addDays, daysBetween } from '../lib/util';
 import { currentBudgetMonth, period, periodRule, ruleStart, weekRange } from '../lib/calc/period';
 import type { BudgetLine, Rollover, Category, MonthPlan } from '../lib/types';
 import { DrillMoney, type DrillFilter } from '../components/DrillDown';
 import { CategoryForm } from '../components/CategoryForm';
 import { GroupDot, groupVar } from '../components/Group';
-import type { Model } from '../lib/calc/model';
+import { excludedInMonth, isSpendable, type Model } from '../lib/calc/model';
 import { closedMonthLines, closedSummary } from '../lib/calc/yearclose';
 import { openArchiveView } from '../lib/archive';
 import { ARCHIVE_YEAR } from '../lib/db';
@@ -127,6 +127,7 @@ function MonthView({ m, month, setMonth }: { m: Model; month: string; setMonth: 
     toast(`${lines.length} lines copied from ${monthLabel(src)}${note}`);
   }
   const plan: MonthPlan = m.monthPlans.find((p) => p.id === month) ?? { id: month, updatedAt: '' };
+  const excluded = excludedInMonth(m, isSpendable, month); // part of the accounts that budgeting ignores
   const savePlan = (p: Partial<MonthPlan>) => put('monthPlans', { ...plan, ...p }, 'Edit month start');
   const [editCat, setEditCat] = useState<Category | null>(null);
   const [noteLine, setNoteLine] = useState<BudgetLine | null>(null);
@@ -217,7 +218,7 @@ function MonthView({ m, month, setMonth }: { m: Model; month: string; setMonth: 
               r={mb.runway}
               title="Free at month end"
               startLabel={mb.start.when === 'next' ? 'Carried over and booked' : mb.start.when === 'later' ? 'Starting money (month not open)' : undefined}
-              note={mb.start.when === 'next' ? `Starts with what ${monthLabel(shiftMonth(month, -1))} is projected to leave over, plus anything already booked for ${monthLabel(month)}.` : mb.start.when === 'later' ? `${monthLabel(month)} is not open yet: it starts at 0 and nothing can be booked for it yet. Income and costs below are your plan.` : 'Current accounts and cash now, plus income still to come, minus what is still open below.'}
+              note={mb.start.when === 'next' ? `Starts with what ${monthLabel(shiftMonth(month, -1))} is projected to leave over, plus anything already booked for ${monthLabel(month)}.` : mb.start.when === 'later' ? `${monthLabel(month)} is not open yet: it starts at 0 and nothing can be booked for it yet. Income and costs below are your plan.` : 'Current accounts and cash now, plus income still to come, minus what is still open below.' + (excluded ? ` ${fmtMoney(excluded)} in your accounts is left out.` : '')}
             />
           ) : null}
           <div className="panel flush section" style={{ marginTop: month < now ? 0 : 'var(--s5)' }}>
@@ -270,6 +271,7 @@ function MonthView({ m, month, setMonth }: { m: Model; month: string; setMonth: 
                             : mb.start.when === 'current'
                               ? 'Booked up to now, without money for later months'
                               : 'At month end, without money for later months'}
+                        {excluded && (mb.start.when === 'current' || mb.start.when === 'past') ? <> · <Money v={excluded} /> left out of budgeting</> : null}
                       </div>
                     </td>
                     <td className="r desk-only">

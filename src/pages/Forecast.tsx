@@ -5,6 +5,8 @@ import { useModel } from '../lib/useModel';
 import { forecast, lowestPoint } from '../lib/calc/forecast';
 import { TrendChart, SERIES } from '../components/charts';
 import { AmountInput, Field, Icon, Modal, Money, Seg } from '../components/ui';
+import { excludedInMonth, isReserve, isSpendable } from '../lib/calc/model';
+import { currentBudgetMonth } from '../lib/calc/period';
 import { put, del } from '../lib/db';
 import { monthLabel, uid, today, fmtDate } from '../lib/util';
 import type { PlannedEntry, Scenario } from '../lib/types';
@@ -30,6 +32,7 @@ export default function Forecast() {
     return row;
   });
   const base = series[0];
+  const excluded = excludedInMonth(m, (a) => isSpendable(a) || (scope === 'all' && isReserve(a)), currentBudgetMonth(m));
   const low = lowestPoint(base);
   const end = base.points[base.points.length - 1];
   const futurePlanned = m.planned.filter((p) => p.date >= today()).sort((a, b) => a.date.localeCompare(b.date));
@@ -76,6 +79,7 @@ export default function Forecast() {
           ? 'Everyday money: current accounts and cash. Money set aside into reserve funds counts as going out.'
           : 'Including reserves: all accounts. Transfers into reserve funds are neutral; yearly-fund items are paid out on their due date.'}{' '}
         Months without their own budget repeat the most recent one.
+        {excluded ? <> <Money v={excluded} /> in your accounts is left out of budgeting and not in these figures.</> : null}
       </p>
 
       <div className="grid-2e section">

@@ -26,7 +26,7 @@ const FIELD_LABEL: Record<string, string> = {
   accountId: 'account', toAccountId: 'to account', categoryId: 'category', budgetMonth: 'budget month', splits: 'split lines', memo: 'memo',
   payee: 'payee', amount: 'amount', date: 'date', name: 'name', note: 'note', estimate: 'estimate', baseline: 'baseline', closed: 'closed',
   estimated: 'estimate', actualOverride: 'actual', dueDate: 'due date', nextDate: 'next date', endDate: 'end date', paid: 'paid', active: 'active',
-  statementBalance: 'bank balance', statementDate: 'bank date', openingBalance: 'opening balance', archived: 'archived', monthlyContribution: 'monthly contribution',
+  statementBalance: 'bank balance', statementDate: 'bank date', openingBalance: 'opening balance', excludedAmount: 'amount left out of budgeting', excludedFrom: 'left out from month', archived: 'archived', monthlyContribution: 'monthly contribution',
   startDate: 'start date', startBaseline: 'starting baseline', startEstimate: 'starting estimate', review: 'review', comparison: 'saved projection', rate: 'rate', status: 'status', sort: 'position in the list'
 };
 const HIDDEN = new Set(['id', 'updatedAt', 'createdAt', 'transferId', 'transferAccountId']);

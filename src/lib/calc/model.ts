@@ -259,6 +259,32 @@ export function balancesByAccount(m: Model, asOf?: ISODate): Map<ID, number> {
   for (const t of m.transactions) if (!asOf || t.date <= asOf) out.set(t.accountId, (out.get(t.accountId) ?? 0) + t.amount);
   return out;
 }
+// ---------- money left out of budgeting ----------
+/** The part of an account (own currency) that budgeting ignores on a date: nothing before the account opens. */
+const excludedOn = (a: Account, asOf: ISODate) => (a.openingDate && a.openingDate > asOf ? 0 : a.excludedAmount ?? 0);
+/** Account balance that counts for planning: the real balance without the amount left out. May go below zero. */
+export function countedBalance(m: Model, accountId: ID, asOf: ISODate): number {
+  const a = m.accountById.get(accountId);
+  return a ? accountBalance(m, accountId, asOf) - excludedOn(a, asOf) : 0;
+}
+/** One account's amount left out of a budget month, in base currency. */
+export function excludedFor(m: Model, a: Account, month: MonthKey): number {
+  if (a.excludedFrom && month < a.excludedFrom) return 0;
+  const end = periodEnd(m, month);
+  return toBase(m, excludedOn(a, end), a.currency, end);
+}
+/** Total left out of a budget month for the given accounts, in base currency. */
+export function excludedInMonth(m: Model, filter: (a: Account) => boolean, month: MonthKey): number {
+  let s = 0;
+  for (const a of m.accounts) if (!a.archived && filter(a)) s += excludedFor(m, a, month);
+  return s;
+}
+/** Account fields for an amount to leave out. It starts in the given (current) month, or keeps its earlier start. */
+export function withExcluded(a: Account, amount: number, month: MonthKey): Account {
+  const v = Math.max(0, amount);
+  return { ...a, excludedAmount: v || undefined, excludedFrom: v ? a.excludedFrom ?? month : undefined };
+}
+
 export const isSpendable = (a: Account) => a.type === 'current' || a.type === 'cash';
 export const isReserve = (a: Account) => a.type === 'reserve' || a.type === 'savings';
 
@@ -289,6 +315,7 @@ export function txOrder(a: Transaction, b: Transaction) {
  * Money in the given accounts for a budget month: opening balances plus every transaction
  * that counts for this month or an earlier one. Money booked for a later month is left out,
  * even when it is already in the bank (e.g. a salary advance meant for next month).
+ * The part of an account left out of budgeting is not in it either.
  */
 export function monthBalance(m: Model, filter: (a: Account) => boolean, month: MonthKey): number {
   const end = periodEnd(m, month);
@@ -302,7 +329,7 @@ export function monthBalance(m: Model, filter: (a: Account) => boolean, month: M
     if (txMonth(m, t) > month) continue;
     s += toBase(m, t.amount, a.currency, t.date);
   }
-  return s;
+  return s - excludedInMonth(m, filter, month);
 }
 
 /** Net money already booked for one budget month in the given accounts. */
